@@ -6,14 +6,18 @@
 //! 密码从 **stdin** 读，不从参数读：命令行参数会进 shell 历史和进程列表。
 
 use std::io::BufRead;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use sqlx::SqlitePool;
 
 use crate::auth::{password, token};
 use crate::clock;
+use crate::config;
 use crate::db;
+use crate::objects::oss::OssStore;
+use crate::objects::ObjectStore;
 use crate::store;
+use crate::timefmt;
 
 pub const DEFAULT_DATA_DIR: &str = "data";
 pub const DB_FILE: &str = "home_storage.db";
@@ -67,6 +71,41 @@ pub async fn create_admin(
 #[derive(Debug, PartialEq, Eq)]
 struct CreateArgs {
     username: String,
+}
+
+/// 把数据库快照传到对象存储，返回上传的 key。
+///
+/// 用 `VACUUM INTO` 而不是直接拷文件：正被写入的 SQLite 文件拷出来可能是半截状态，
+/// 而 `VACUUM INTO` 产出的是**一致性快照**（#13）。
+pub async fn backup_database(
+    pool: &SqlitePool,
+    store: &dyn ObjectStore,
+    now_ms: i64,
+    work_dir: &Path,
+) -> Result<String, Box<dyn std::error::Error>> {
+    std::fs::create_dir_all(work_dir)?;
+
+    let name = format!("db-{}.sqlite", timefmt::date_part(now_ms));
+    let snapshot = work_dir.join(&name);
+    if snapshot.exists() {
+        std::fs::remove_file(&snapshot)?;
+    }
+
+    // VACUUM INTO 接的是字面量路径，所以要自己转义单引号。
+    let literal = snapshot.to_string_lossy().replace('\'', "''");
+    sqlx::query(&format!("VACUUM INTO '{literal}'"))
+        .execute(pool)
+        .await?;
+
+    let bytes = std::fs::read(&snapshot)?;
+    let key = format!("backups/db/{name}");
+    let uploaded = store.put(&key, bytes, "application/vnd.sqlite3").await;
+
+    // 无论上传成败都清掉本地快照，避免把数据盘塞满。
+    let _ = std::fs::remove_file(&snapshot);
+    uploaded?;
+
+    Ok(key)
 }
 
 fn parse_create_args(rest: &[String]) -> Result<CreateArgs, String> {
@@ -150,16 +189,58 @@ async fn run_create(rest: &[String]) -> i32 {
 
 /// 命中子命令就执行并返回退出码；否则返回 `None`，由调用方继续起服务。
 pub async fn maybe_run(args: &[String]) -> Option<i32> {
-    if args.get(1).map(String::as_str) != Some("admin") {
-        return None;
+    match args.get(1).map(String::as_str) {
+        Some("admin") => Some(match args.get(2).map(String::as_str) {
+            Some("create") => run_create(&args[3..]).await,
+            _ => {
+                eprintln!("用法：home_storage admin create --username <名字> --password-stdin");
+                2
+            }
+        }),
+        Some("backup") => Some(run_backup().await),
+        _ => None,
     }
-    Some(match args.get(2).map(String::as_str) {
-        Some("create") => run_create(&args[3..]).await,
-        _ => {
-            eprintln!("用法：home_storage admin create --username <名字> --password-stdin");
-            2
+}
+
+async fn run_backup() -> i32 {
+    let config = match config::from_env() {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!("{error}");
+            return 1;
         }
-    })
+    };
+    let pool = match open_database().await {
+        Ok(pool) => pool,
+        Err(error) => {
+            eprintln!("打开数据库失败：{error}");
+            return 1;
+        }
+    };
+    let store = match OssStore::new(
+        &config.oss.api_endpoint,
+        &config.oss.bucket,
+        &config.oss.region,
+        &config.secrets.access_key_id,
+        &config.secrets.access_key_secret,
+    ) {
+        Ok(store) => store,
+        Err(error) => {
+            eprintln!("构造 OSS 客户端失败：{error}");
+            return 1;
+        }
+    };
+
+    match backup_database(&pool, &store, clock::now_ms(), &data_dir()).await {
+        Ok(key) => {
+            println!("备份已上传：{key}");
+            0
+        }
+        Err(error) => {
+            eprintln!("备份失败：{error}");
+            1
+        }
+    }
 }
 
 #[cfg(test)]
@@ -241,5 +322,30 @@ mod tests {
         assert!(parse_create_args(&unknown).is_err());
         let missing: Vec<String> = ["--password-stdin"].iter().map(|s| s.to_string()).collect();
         assert!(parse_create_args(&missing).is_err());
+    }
+
+    #[tokio::test]
+    async fn backup_writes_a_snapshot_into_the_store() {
+        use crate::objects::memory::MemoryObjectStore;
+
+        let pool = pool().await;
+        let store = MemoryObjectStore::new();
+        let work_dir = std::env::temp_dir().join(format!("hs-backup-{}", std::process::id()));
+
+        let key = backup_database(&pool, &store, 1_767_225_600_000, &work_dir)
+            .await
+            .expect("备份应当成功");
+
+        assert!(key.starts_with("backups/db/db-"), "{key}");
+        let meta = store.head(&key).await.unwrap().unwrap();
+        assert!(meta.size > 0, "快照不应为空");
+        assert_eq!(
+            meta.content_type.as_deref(),
+            Some("application/vnd.sqlite3")
+        );
+        // 本地快照必须被清掉
+        assert!(!work_dir.join("db-20261207.sqlite").exists());
+
+        let _ = std::fs::remove_dir_all(&work_dir);
     }
 }

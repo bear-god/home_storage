@@ -1,0 +1,10 @@
+target/
+web/node_modules/
+web/dist/
+.git/
+.tmp/
+data/
+tmp/
+certs/
+*.log
+**/*.rs.bk

@@ -1,0 +1,20 @@
+{
+	admin off
+}
+
+# API 直连 ECS，不经 ESA（#13）。证书来自阿里云免费证书，手工放到 ./certs。
+# 阿里云免费证书 90 天有效、不能自动续期——到期前用 scripts/check-cert-expiry.sh 提醒。
+#
+# 想改成自动续期：把下面两行 tls 换成 `tls you@example.com`（启用 ACME），重启即可。
+hs-api.beargod.cool {
+	tls /certs/fullchain.pem /certs/privkey.pem
+
+	encode gzip
+
+	reverse_proxy app:8080
+
+	log {
+		output stderr
+		format console
+	}
+}

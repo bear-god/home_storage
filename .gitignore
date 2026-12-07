@@ -50,3 +50,8 @@ captures/
 # 本仓库当前没有可用的网络生成正确的 Cargo.lock；一旦生成并提交，请删掉这条规则。
 Cargo.lock
 
+
+# ---------- 部署产物（含证书与密钥）----------
+/certs/
+deploy/home-storage.env
+

@@ -12,6 +12,8 @@ use super::{ObjectMeta, ObjectStore, StoreError};
 #[derive(Debug, Default)]
 pub struct MemoryObjectStore {
     objects: Mutex<BTreeMap<String, ObjectMeta>>,
+    /// 真实内容。只有 `put` 写进来的对象才有；`put(meta)` 模拟「客户端已传完」但不带内容。
+    contents: Mutex<BTreeMap<String, Vec<u8>>>,
 }
 
 impl MemoryObjectStore {
@@ -60,6 +62,10 @@ impl ObjectStore for MemoryObjectStore {
             .lock()
             .expect("内存对象存储的锁未被毒化")
             .remove(key);
+        self.contents
+            .lock()
+            .expect("内存对象存储的锁未被毒化")
+            .remove(key);
         Ok(())
     }
 
@@ -79,13 +85,41 @@ impl ObjectStore for MemoryObjectStore {
         key: &str,
         max_bytes: usize,
     ) -> Result<Option<Vec<u8>>, StoreError> {
-        // 内存实现没有真实内容，只按登记的 `content_type` 造一个合法前缀，
-        // 让 magic 检查在有对象时能通过、对象不存在时返回 None。
+        // 服务端写进来的对象有真实内容；模拟客户端上传的对象只有元数据，
+        // 这时按登记的 `content_type` 造一个合法前缀，让 magic 检查能通过。
+        if let Some(bytes) = self
+            .contents
+            .lock()
+            .expect("内存对象存储的锁未被毒化")
+            .get(key)
+        {
+            let mut out = bytes.clone();
+            out.truncate(max_bytes);
+            return Ok(Some(out));
+        }
+
         let Some(meta) = self.head(key).await? else {
             return Ok(None);
         };
-        let prefix = canned_prefix(meta.content_type.as_deref(), max_bytes);
-        Ok(Some(prefix))
+        Ok(Some(canned_prefix(meta.content_type.as_deref(), max_bytes)))
+    }
+
+    async fn put(&self, key: &str, body: Vec<u8>, content_type: &str) -> Result<(), StoreError> {
+        let meta = ObjectMeta {
+            key: key.to_owned(),
+            size: body.len() as i64,
+            content_type: Some(content_type.to_owned()),
+            crc64_ecma: None,
+        };
+        self.objects
+            .lock()
+            .expect("内存对象存储的锁未被毒化")
+            .insert(key.to_owned(), meta);
+        self.contents
+            .lock()
+            .expect("内存对象存储的锁未被毒化")
+            .insert(key.to_owned(), body);
+        Ok(())
     }
 }
 
@@ -166,5 +200,32 @@ mod tests {
     async fn is_usable_behind_a_trait_object() {
         let store: std::sync::Arc<dyn ObjectStore> = std::sync::Arc::new(MemoryObjectStore::new());
         assert!(store.head("x").await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn put_stores_real_contents() {
+        let store = MemoryObjectStore::new();
+        store
+            .put(
+                "backups/db/x.sqlite",
+                vec![1, 2, 3, 4],
+                "application/vnd.sqlite3",
+            )
+            .await
+            .unwrap();
+
+        let meta = store.head("backups/db/x.sqlite").await.unwrap().unwrap();
+        assert_eq!(meta.size, 4);
+        assert_eq!(
+            meta.content_type.as_deref(),
+            Some("application/vnd.sqlite3")
+        );
+
+        let prefix = store
+            .read_prefix("backups/db/x.sqlite", 2)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(prefix, vec![1, 2], "应读回真实内容并截断");
     }
 }

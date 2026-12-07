@@ -81,6 +81,12 @@ pub trait ObjectStore: Send + Sync {
     /// 也不会把文件内容泄给客户端。
     async fn read_prefix(&self, key: &str, max_bytes: usize)
         -> Result<Option<Vec<u8>>, StoreError>;
+
+    /// 写入一个由**服务端自己生成**的小对象。
+    ///
+    /// 目前唯一的用途是数据库备份（#23）。用户文件的上传不走这里——那是浏览器直传（#2），
+    /// 服务端连字节都不该看。
+    async fn put(&self, key: &str, body: Vec<u8>, content_type: &str) -> Result<(), StoreError>;
 }
 
 #[cfg(test)]

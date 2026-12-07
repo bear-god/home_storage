@@ -85,6 +85,8 @@ impl OssStore {
         key: &str,
         query: &[(&str, &str)],
         extra_headers: &[(&str, &str)],
+        body: Option<Vec<u8>>,
+        content_type: Option<&str>,
     ) -> Result<Response, StoreError> {
         let timestamp = crate::timefmt::iso8601_basic(crate::clock::now_ms());
         let payload = "UNSIGNED-PAYLOAD";
@@ -92,10 +94,14 @@ impl OssStore {
 
         // 只有 `x-oss-*` 与 content-type/content-md5 参与签名；Range 之类的
         // 普通请求头不参与，可以在签名之后再带上。
-        let signed_headers = [
+        // 写入对象时 content-type 必须一起签，否则服务端算出来的签名会不同。
+        let mut signed_headers = vec![
             ("x-oss-content-sha256", payload),
             ("x-oss-date", timestamp.as_str()),
         ];
+        if let Some(content_type) = content_type {
+            signed_headers.push(("content-type", content_type));
+        }
 
         let input = SignInput {
             method: method.as_str(),
@@ -128,8 +134,14 @@ impl OssStore {
             .header("x-oss-date", timestamp)
             .header("authorization", authorization);
 
+        if let Some(content_type) = content_type {
+            request = request.header("content-type", content_type);
+        }
         for (name, value) in extra_headers {
             request = request.header(*name, *value);
+        }
+        if let Some(body) = body {
+            request = request.body(body);
         }
 
         request
@@ -164,7 +176,7 @@ fn header_string(response: &Response, name: &str) -> Option<String> {
 #[async_trait]
 impl ObjectStore for OssStore {
     async fn head(&self, key: &str) -> Result<Option<ObjectMeta>, StoreError> {
-        let response = self.send(Method::HEAD, key, &[], &[]).await?;
+        let response = self.send(Method::HEAD, key, &[], &[], None, None).await?;
         if response.status() == StatusCode::NOT_FOUND {
             return Ok(None);
         }
@@ -184,7 +196,7 @@ impl ObjectStore for OssStore {
 
     async fn delete(&self, key: &str) -> Result<(), StoreError> {
         // OSS 对不存在的对象也返回 204，天然满足接口要求的幂等。
-        let response = self.send(Method::DELETE, key, &[], &[]).await?;
+        let response = self.send(Method::DELETE, key, &[], &[], None, None).await?;
         if response.status() == StatusCode::NOT_FOUND {
             return Ok(());
         }
@@ -203,7 +215,7 @@ impl ObjectStore for OssStore {
                 query.push(("continuation-token", value));
             }
 
-            let response = self.send(Method::GET, "", &query, &[]).await?;
+            let response = self.send(Method::GET, "", &query, &[], None, None).await?;
             let response = Self::expect_success(response, "列举对象").await?;
             let body = response
                 .text()
@@ -244,7 +256,14 @@ impl ObjectStore for OssStore {
         }
         let range = format!("bytes=0-{}", max_bytes - 1);
         let response = self
-            .send(Method::GET, key, &[], &[("range", range.as_str())])
+            .send(
+                Method::GET,
+                key,
+                &[],
+                &[("range", range.as_str())],
+                None,
+                None,
+            )
             .await?;
         if response.status() == StatusCode::NOT_FOUND {
             return Ok(None);
@@ -258,6 +277,16 @@ impl ObjectStore for OssStore {
         let mut out = bytes.to_vec();
         out.truncate(max_bytes);
         Ok(Some(out))
+    }
+
+    async fn put(&self, key: &str, body: Vec<u8>, content_type: &str) -> Result<(), StoreError> {
+        // content-type 必须在签名里（`send` 会把它加进 signed headers），
+        // 否则 OSS 侧的规范化请求与我们的不同，直接 403。
+        let response = self
+            .send(Method::PUT, key, &[], &[], Some(body), Some(content_type))
+            .await?;
+        Self::expect_success(response, "写入对象").await?;
+        Ok(())
     }
 }
 

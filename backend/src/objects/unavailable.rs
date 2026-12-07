@@ -38,6 +38,10 @@ impl ObjectStore for UnavailableStore {
     ) -> Result<Option<Vec<u8>>, StoreError> {
         Err(unavailable())
     }
+
+    async fn put(&self, _key: &str, _body: Vec<u8>, _content_type: &str) -> Result<(), StoreError> {
+        Err(unavailable())
+    }
 }
 
 #[cfg(test)]
