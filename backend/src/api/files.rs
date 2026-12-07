@@ -52,7 +52,7 @@ fn signed_url(state: &AppState, object_key: &str, now_ms: i64) -> Option<(String
     Some((url, now_ms + CDN_TTL_MS))
 }
 
-fn thumb_key(thumbs: &[ThumbRow], variant: &str) -> Option<&str> {
+fn thumb_key<'a>(thumbs: &'a [ThumbRow], variant: &str) -> Option<&'a str> {
     thumbs
         .iter()
         .find(|thumb| thumb.variant == variant && thumb.status == "present")
