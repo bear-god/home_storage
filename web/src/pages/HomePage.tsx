@@ -23,7 +23,7 @@ export default function HomePage({ member, onSignOut }: Props) {
   const [summary, setSummary] = useState<Stats | null>(null)
   const [message, setMessage] = useState<string | null>(null)
 
-  useEffect(() => {
+  const refresh = useCallback(() => {
     let cancelled = false
     stats()
       .then((value) => {
@@ -36,6 +36,8 @@ export default function HomePage({ member, onSignOut }: Props) {
       cancelled = true
     }
   }, [])
+
+  useEffect(() => refresh(), [refresh])
 
   return (
     <main className="mx-auto max-w-2xl space-y-6 p-6">

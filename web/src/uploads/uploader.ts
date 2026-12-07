@@ -1,0 +1,147 @@
+/**
+ * 两条上传路径（#2）。
+ *
+ * - `single`：≤100 MiB，`fetch` + `FormData` 直发 PostObject，policy 把大小与类型钉死；
+ * - `multipart`：更大，动态加载 `ali-oss` 由浏览器自己调 OSS 分片接口。
+ *
+ * `ali-oss` 只在分片分支里 `await import()`：175 KB gzip 不该进首屏（#9）。
+ */
+
+import type { MultipartTicket, SingleTicket } from '../api/types'
+import type { Checkpoint, FileFingerprint } from './checkpoint'
+import { loadCheckpoint } from './checkpoint'
+
+export interface UploadHandle {
+  cancel: () => void
+}
+
+/** PostObject：字段顺序无关，但 `file` **必须是最后一个**。 */
+export async function uploadSingle(
+  ticket: SingleTicket,
+  file: File,
+  onProgress: (loaded: number) => void,
+  register?: (handle: UploadHandle) => void,
+): Promise<void> {
+  const controller = new AbortController()
+  register?.({ cancel: () => controller.abort() })
+
+  const form = new FormData()
+  for (const [name, value] of ticket.post.fields) {
+    form.append(name, value)
+  }
+  form.append('file', file)
+
+  const response = await fetch(ticket.post.url, {
+    method: 'POST',
+    body: form,
+    signal: controller.signal,
+  })
+  if (!response.ok) {
+    // `success_action_status=201` 时成功返回 XML；失败时我们只需要状态码。
+    throw new Error(`直传失败（HTTP ${response.status}）`)
+  }
+  // fetch 没有上传进度事件，只能等完成后再把进度补到 100%。
+  onProgress(file.size)
+}
+
+/**
+ * `ali-oss` 的最小接口。
+ *
+ * 不直接依赖它的类型定义：这个包自 2025-05 起没人维护，类型与运行时可能不同步，
+ * 而我们要用的只有 `multipartUpload` 与 `cancel` 两个方法。
+ */
+interface AliOssClient {
+  multipartUpload: (
+    name: string,
+    file: File,
+    options: Record<string, unknown>,
+  ) => Promise<unknown>
+  cancel: () => void
+}
+
+type AliOssConstructor = new (options: Record<string, unknown>) => AliOssClient
+
+/** 把 ali-oss 的 checkpoint 形状转成我们自己存的形状。 */
+function toCheckpoint(raw: unknown, ticket: MultipartTicket, file: File): Checkpoint | null {
+  if (!raw || typeof raw !== 'object') return null
+  const candidate = raw as {
+    uploadId?: unknown
+    doneParts?: unknown
+    partSize?: unknown
+  }
+  if (typeof candidate.uploadId !== 'string') return null
+  const doneParts = Array.isArray(candidate.doneParts)
+    ? candidate.doneParts
+        .filter((part): part is { number: number; etag: string } =>
+          Boolean(part) &&
+          typeof (part as { number?: unknown }).number === 'number' &&
+          typeof (part as { etag?: unknown }).etag === 'string',
+        )
+        .map((part) => ({ number: part.number, etag: part.etag }))
+    : []
+
+  return {
+    uploadId: candidate.uploadId,
+    name: file.name,
+    size: file.size,
+    lastModified: file.lastModified,
+    partSize:
+      typeof candidate.partSize === 'number' ? candidate.partSize : ticket.part_size,
+    doneParts,
+    savedAt: Date.now(),
+  }
+}
+
+export async function uploadMultipart(
+  ticket: MultipartTicket,
+  file: File,
+  onProgress: (loaded: number) => void,
+  register?: (handle: UploadHandle) => void,
+  persistCheckpoint?: (checkpoint: Checkpoint) => Promise<void>,
+): Promise<void> {
+  const module = await import('ali-oss')
+  const OSS = (module.default ?? module) as unknown as AliOssConstructor
+
+  // 每个文件一个独立实例：`cancel()` 是 client 级全局标志，
+  // 共用实例时取消 A 会连坐 B（#9）。
+  const client = new OSS({
+    region: ticket.region,
+    bucket: ticket.bucket,
+    accessKeyId: ticket.sts.access_key_id,
+    accessKeySecret: ticket.sts.access_key_secret,
+    stsToken: ticket.sts.security_token,
+    authorizationV4: true,
+    secure: true,
+  })
+  register?.({ cancel: () => client.cancel() })
+
+  const fingerprint: FileFingerprint = {
+    name: file.name,
+    size: file.size,
+    lastModified: file.lastModified,
+  }
+  const existing = await loadCheckpoint(fingerprint).catch(() => null)
+
+  await client.multipartUpload(ticket.key, file, {
+    partSize: ticket.part_size,
+    parallel: 2,
+    checkpoint: existing
+      ? {
+          uploadId: existing.uploadId,
+          fileSize: existing.size,
+          partSize: existing.partSize,
+          doneParts: existing.doneParts,
+        }
+      : undefined,
+    progress: (value: number, rawCheckpoint: unknown) => {
+      // 注意：这个 value 永远到不了 1，完成时另有一次 progress(1, null, res)。
+      onProgress(Math.round(value * file.size))
+      const checkpoint = toCheckpoint(rawCheckpoint, ticket, file)
+      if (checkpoint && persistCheckpoint) {
+        void persistCheckpoint(checkpoint).catch(() => undefined)
+      }
+    },
+  })
+
+  onProgress(file.size)
+}
