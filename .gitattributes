@@ -1,0 +1,15 @@
+* text=auto eol=lf
+
+# 二进制：不做换行与编码转换
+*.png   binary
+*.jpg   binary
+*.jpeg  binary
+*.gif   binary
+*.webp  binary
+*.avif  binary
+*.mp4   binary
+*.mov   binary
+*.webm  binary
+*.pdf   binary
+*.woff  binary
+*.woff2 binary

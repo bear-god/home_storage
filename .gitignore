@@ -1,0 +1,42 @@
+# ---------- Rust ----------
+# 服务端是应用（非库），Cargo.lock 必须提交，切勿忽略
+target/
+**/target/
+*.rs.bk
+*.pdb
+*.profraw
+
+# ---------- Node / React ----------
+node_modules/
+dist/
+dist-ssr/
+.vite/
+coverage/
+*.local
+npm-debug.log*
+pnpm-debug.log*
+yarn-error.log*
+.yarn/
+
+# ---------- Android（移动端方案待定，先预留）----------
+.gradle/
+local.properties
+*.apk
+*.aab
+.idea/
+*.iml
+captures/
+.externalNativeBuild/
+.cxx/
+*.hprof
+
+# ---------- 运行时数据（本项目特有）----------
+# 只忽略明确的运行时目录与文件，不按扩展名忽略媒体，
+# 否则 fixtures/ 下的合成测试素材也会被挡在门外
+data/
+uploads/
+tmp/
+*.db
+*.db-wal
+*.db-shm
+*.log
