@@ -87,9 +87,41 @@ export function me(): Promise<Member> {
   return apiFetch<Member>('/api/auth/me')
 }
 
-export function listFiles(cursor?: string | null): Promise<FileListResponse> {
-  const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''
-  return apiFetch<FileListResponse>(`/api/files${query}`)
+export function listFiles(
+  options: { cursor?: string | null; deleted?: boolean } = {},
+): Promise<FileListResponse> {
+  const params = new URLSearchParams()
+  if (options.cursor) params.set('cursor', options.cursor)
+  if (options.deleted) params.set('deleted', '1')
+  const query = params.toString()
+  return apiFetch<FileListResponse>(`/api/files${query ? `?${query}` : ''}`)
+}
+
+export async function deleteFile(id: string): Promise<void> {
+  await apiFetch<void>(`/api/files/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  })
+}
+
+export function batchDeleteFiles(
+  ids: string[],
+): Promise<{ deleted: number; failed: string[] }> {
+  return apiFetch<{ deleted: number; failed: string[] }>(
+    '/api/files/batch-delete',
+    { method: 'POST', body: { ids } },
+  )
+}
+
+export function restoreFile(id: string): Promise<unknown> {
+  return apiFetch<unknown>(`/api/files/${encodeURIComponent(id)}/restore`, {
+    method: 'POST',
+  })
+}
+
+export async function purgeFile(id: string): Promise<void> {
+  await apiFetch<void>(`/api/files/${encodeURIComponent(id)}/purge`, {
+    method: 'POST',
+  })
 }
 
 export function stats(): Promise<Stats> {

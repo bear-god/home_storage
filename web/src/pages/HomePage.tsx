@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useState } from 'react'
 import { stats } from '../api/client'
 import type { Member, Stats } from '../api/types'
+import TimelinePage from './TimelinePage'
 import UploadPanel from './UploadPanel'
 
 interface Props {
   member: Member
   onSignOut: () => Promise<void>
 }
+
+type Tab = 'timeline' | 'upload'
 
 function formatBytes(bytes: number): string {
   if (bytes <= 0) return '0 B'
@@ -20,6 +23,7 @@ function formatBytes(bytes: number): string {
 }
 
 export default function HomePage({ member, onSignOut }: Props) {
+  const [tab, setTab] = useState<Tab>('timeline')
   const [summary, setSummary] = useState<Stats | null>(null)
   const [message, setMessage] = useState<string | null>(null)
 
@@ -40,10 +44,10 @@ export default function HomePage({ member, onSignOut }: Props) {
   useEffect(() => refresh(), [refresh])
 
   return (
-    <main className="mx-auto max-w-2xl space-y-6 p-6">
+    <main className="mx-auto max-w-3xl space-y-4 p-4 sm:p-6">
       <header className="flex items-center justify-between">
         <div>
-          <h1 className="text-xl font-semibold text-slate-900">家庭文件服务</h1>
+          <h1 className="text-lg font-semibold text-slate-900">家庭文件服务</h1>
           <p className="text-sm text-slate-500">
             {member.username}
             {member.is_admin ? '（管理员）' : ''}
@@ -66,37 +70,55 @@ export default function HomePage({ member, onSignOut }: Props) {
         </p>
       ) : null}
 
-      <section className="rounded-2xl bg-white p-6 shadow-sm">
-        <h2 className="text-sm font-medium text-slate-500">共享空间</h2>
+      <section className="rounded-2xl bg-white p-4 shadow-sm">
         {summary ? (
-          <dl className="mt-3 grid grid-cols-2 gap-4 text-slate-900 sm:grid-cols-3">
+          <dl className="grid grid-cols-3 gap-3 text-slate-900">
             <div>
               <dt className="text-xs text-slate-500">照片与视频</dt>
-              <dd className="text-lg font-semibold">{summary.files}</dd>
+              <dd className="text-base font-semibold">{summary.files}</dd>
             </div>
             <div>
               <dt className="text-xs text-slate-500">占用</dt>
-              <dd className="text-lg font-semibold">
+              <dd className="text-base font-semibold">
                 {formatBytes(summary.total_bytes)}
               </dd>
             </div>
             <div>
               <dt className="text-xs text-slate-500">回收站</dt>
-              <dd className="text-lg font-semibold">
-                {summary.trashed_files} 项 · {formatBytes(summary.trashed_bytes)}
-              </dd>
+              <dd className="text-base font-semibold">{summary.trashed_files} 项</dd>
             </div>
           </dl>
         ) : (
-          <p className="mt-3 text-sm text-slate-500">正在读取…</p>
+          <p className="text-sm text-slate-500">正在读取…</p>
         )}
       </section>
 
-      <UploadPanel onUploaded={refresh} />
+      <nav className="inline-flex overflow-hidden rounded-lg border border-slate-300 text-sm">
+        <button
+          type="button"
+          onClick={() => setTab('timeline')}
+          className={`px-4 py-1.5 ${
+            tab === 'timeline' ? 'bg-slate-900 text-white' : 'bg-white text-slate-600'
+          }`}
+        >
+          时间线
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab('upload')}
+          className={`px-4 py-1.5 ${
+            tab === 'upload' ? 'bg-slate-900 text-white' : 'bg-white text-slate-600'
+          }`}
+        >
+          上传
+        </button>
+      </nav>
 
-      <section className="rounded-2xl border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500">
-        时间线还在施工中（见 #22，等原型票 #7 定视觉方向）。
-      </section>
+      {tab === 'timeline' ? (
+        <TimelinePage member={member} onChanged={refresh} />
+      ) : (
+        <UploadPanel onUploaded={() => refresh()} />
+      )}
     </main>
   )
 }
