@@ -1,0 +1,336 @@
+//! 真实的 OSS 客户端：`reqwest` + 自写 V4 请求签名。
+//!
+//! **使用 path-style 地址**（`https://oss-cn-chengdu.aliyuncs.com/bucket/key`），
+//! 因为官方签名文档给出的规范化请求示例就是 path-style
+//! （`/examplebucket/exampleobject`）。虚拟主机风格下 canonical URI 不含 bucket，
+//! 两者签出来的结果不同——这一点没在真桶上验过，第一次连真环境时如果拿到
+//! `SignatureDoesNotMatch`，先怀疑这里。
+
+use std::time::Duration;
+
+use async_trait::async_trait;
+use reqwest::{Client, Method, Response, StatusCode};
+
+use super::list_xml;
+use super::{ObjectMeta, ObjectStore, StoreError};
+use crate::sign::request::{
+    authorization_header, encode_query_component, encode_uri_path, Credentials, SignInput,
+};
+
+pub struct OssStore {
+    client: Client,
+    bucket: String,
+    /// 区域级 endpoint，例如 `https://oss-cn-chengdu.aliyuncs.com`。
+    api_endpoint: String,
+    region: String,
+    access_key_id: String,
+    access_key_secret: String,
+}
+
+impl OssStore {
+    pub fn new(
+        api_endpoint: impl Into<String>,
+        bucket: impl Into<String>,
+        region: impl Into<String>,
+        access_key_id: impl Into<String>,
+        access_key_secret: impl Into<String>,
+    ) -> Result<Self, StoreError> {
+        let client = Client::builder()
+            .timeout(Duration::from_secs(30))
+            .build()
+            .map_err(|error| StoreError::new(format!("构造 HTTP 客户端失败：{error}")))?;
+        Ok(Self {
+            client,
+            bucket: bucket.into(),
+            api_endpoint: api_endpoint.into().trim_end_matches('/').to_owned(),
+            region: region.into(),
+            access_key_id: access_key_id.into(),
+            access_key_secret: access_key_secret.into(),
+        })
+    }
+
+    fn canonical_uri(&self, key: &str) -> String {
+        // `encode_uri_path` 会补上前导 `/`，所以这里拼接后就形如 `/bucket/obj`。
+        format!("/{}{}", self.bucket, encode_uri_path(key))
+    }
+
+    fn signed_query(query: &[(&str, &str)]) -> String {
+        let mut pairs: Vec<(String, String)> = query
+            .iter()
+            .map(|(name, value)| (encode_query_component(name), encode_query_component(value)))
+            .collect();
+        pairs.sort();
+        pairs
+            .iter()
+            .map(|(name, value)| {
+                if value.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{name}={value}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("&")
+    }
+
+    async fn send(
+        &self,
+        method: Method,
+        key: &str,
+        query: &[(&str, &str)],
+        extra_headers: &[(&str, &str)],
+    ) -> Result<Response, StoreError> {
+        let timestamp = crate::timefmt::iso8601_basic(crate::clock::now_ms());
+        let payload = "UNSIGNED-PAYLOAD";
+        let uri = self.canonical_uri(key);
+
+        // 只有 `x-oss-*` 与 content-type/content-md5 参与签名；Range 之类的
+        // 普通请求头不参与，可以在签名之后再带上。
+        let signed_headers = [
+            ("x-oss-content-sha256", payload),
+            ("x-oss-date", timestamp.as_str()),
+        ];
+
+        let input = SignInput {
+            method: method.as_str(),
+            canonical_uri: &uri,
+            query,
+            headers: &signed_headers,
+            additional_headers: &[],
+            payload,
+        };
+        let credentials = Credentials {
+            access_key_id: &self.access_key_id,
+            secret: &self.access_key_secret,
+            region: &self.region,
+            timestamp: &timestamp,
+        };
+        let authorization = authorization_header(&credentials, &input)
+            .map_err(|_| StoreError::new("请求签名失败"))?;
+
+        let mut url = format!("{}{uri}", self.api_endpoint);
+        let query_string = Self::signed_query(query);
+        if !query_string.is_empty() {
+            url.push('?');
+            url.push_str(&query_string);
+        }
+
+        let mut request = self
+            .client
+            .request(method, url)
+            .header("x-oss-content-sha256", payload)
+            .header("x-oss-date", timestamp)
+            .header("authorization", authorization);
+
+        for (name, value) in extra_headers {
+            request = request.header(*name, *value);
+        }
+
+        request
+            .send()
+            .await
+            .map_err(|error| StoreError::new(format!("请求 OSS 失败：{error}")))
+    }
+
+    async fn expect_success(response: Response, context: &str) -> Result<Response, StoreError> {
+        if response.status().is_success() {
+            return Ok(response);
+        }
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        let parsed = list_xml::parse_error(&body);
+        let code = parsed.code.unwrap_or_else(|| status.to_string());
+        let message = parsed.message.unwrap_or_default();
+        Err(StoreError::new(format!(
+            "{context} 失败（{code}）：{message}"
+        )))
+    }
+}
+
+fn header_string(response: &Response, name: &str) -> Option<String> {
+    response
+        .headers()
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned)
+}
+
+#[async_trait]
+impl ObjectStore for OssStore {
+    async fn head(&self, key: &str) -> Result<Option<ObjectMeta>, StoreError> {
+        let response = self.send(Method::HEAD, key, &[], &[]).await?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        let response = Self::expect_success(response, "HEAD 对象").await?;
+
+        let size = header_string(&response, "content-length")
+            .and_then(|raw| raw.parse::<i64>().ok())
+            .unwrap_or(0);
+
+        Ok(Some(ObjectMeta {
+            key: key.to_owned(),
+            size,
+            content_type: header_string(&response, "content-type"),
+            crc64_ecma: header_string(&response, "x-oss-hash-crc64ecma"),
+        }))
+    }
+
+    async fn delete(&self, key: &str) -> Result<(), StoreError> {
+        // OSS 对不存在的对象也返回 204，天然满足接口要求的幂等。
+        let response = self.send(Method::DELETE, key, &[], &[]).await?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Ok(());
+        }
+        Self::expect_success(response, "删除对象").await?;
+        Ok(())
+    }
+
+    async fn list(&self, prefix: &str) -> Result<Vec<ObjectMeta>, StoreError> {
+        let mut collected = Vec::new();
+        let mut cursor: Option<String> = None;
+
+        loop {
+            let token = cursor.clone();
+            let mut query: Vec<(&str, &str)> = vec![("list-type", "2"), ("prefix", prefix)];
+            if let Some(value) = token.as_deref() {
+                query.push(("continuation-token", value));
+            }
+
+            let response = self.send(Method::GET, "", &query, &[]).await?;
+            let response = Self::expect_success(response, "列举对象").await?;
+            let body = response
+                .text()
+                .await
+                .map_err(|error| StoreError::new(format!("读取列举结果失败：{error}")))?;
+
+            let page = list_xml::parse_list(&body);
+            collected.extend(
+                page.keys
+                    .into_iter()
+                    .map(|item| ObjectMeta::new(item.key, item.size)),
+            );
+
+            if !page.is_truncated {
+                break;
+            }
+            match page.next_token {
+                Some(next) => cursor = Some(next),
+                None => break,
+            }
+
+            // 安全阀：前缀扫错时不要把进程拖死。
+            if collected.len() > 100_000 {
+                break;
+            }
+        }
+
+        Ok(collected)
+    }
+
+    async fn read_prefix(
+        &self,
+        key: &str,
+        max_bytes: usize,
+    ) -> Result<Option<Vec<u8>>, StoreError> {
+        if max_bytes == 0 {
+            return Ok(Some(Vec::new()));
+        }
+        let range = format!("bytes=0-{}", max_bytes - 1);
+        let response = self
+            .send(Method::GET, key, &[], &[("range", range.as_str())])
+            .await?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        let response = Self::expect_success(response, "读取对象头").await?;
+
+        let bytes = response
+            .bytes()
+            .await
+            .map_err(|error| StoreError::new(format!("读取对象头失败：{error}")))?;
+        let mut out = bytes.to_vec();
+        out.truncate(max_bytes);
+        Ok(Some(out))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store() -> OssStore {
+        OssStore::new(
+            "https://oss-cn-chengdu.aliyuncs.com",
+            "media-home-storage",
+            "cn-chengdu",
+            "LTAIEXAMPLE",
+            "secret",
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn canonical_uri_is_path_style() {
+        let store = store();
+        assert_eq!(
+            store.canonical_uri("originals/2026/12/01JB"),
+            "/media-home-storage/originals/2026/12/01JB"
+        );
+        // 列举用空前缀时，URI 是 bucket 根。
+        assert_eq!(store.canonical_uri(""), "/media-home-storage/");
+    }
+
+    #[test]
+    fn canonical_uri_percent_encodes_non_ascii() {
+        let store = store();
+        assert_eq!(
+            store.canonical_uri("originals/低多边形.png"),
+            "/media-home-storage/originals/%E4%BD%8E%E5%A4%9A%E8%BE%B9%E5%BD%A2.png"
+        );
+    }
+
+    #[test]
+    fn query_is_sorted_and_encoded() {
+        assert_eq!(
+            OssStore::signed_query(&[
+                ("prefix", "originals/"),
+                ("list-type", "2"),
+                ("continuation-token", "a b"),
+            ]),
+            "continuation-token=a%20b&list-type=2&prefix=originals%2F"
+        );
+    }
+
+    /// 连真桶的验证。**默认跳过**，需要 `HS_TEST_OSS=1` 与真实凭据。
+    ///
+    /// 刻意只做「无害」的操作：head 一个不存在的 key、delete 一个不存在的 key、
+    /// 列举一个前缀。签名错会立刻拿到 403，而桶里的数据一条都不会被动到。
+    #[tokio::test]
+    #[ignore = "需要真桶与凭据：HS_TEST_OSS=1 cargo test -- --ignored"]
+    async fn talks_to_a_real_bucket_without_touching_data() {
+        if std::env::var("HS_TEST_OSS").unwrap_or_default() != "1" {
+            return;
+        }
+        let store = OssStore::new(
+            std::env::var("HS_OSS_API_ENDPOINT")
+                .unwrap_or_else(|_| "https://oss-cn-chengdu.aliyuncs.com".to_owned()),
+            std::env::var("HS_OSS_BUCKET").expect("需要 HS_OSS_BUCKET"),
+            std::env::var("HS_OSS_REGION").expect("需要 HS_OSS_REGION"),
+            std::env::var("HS_OSS_ACCESS_KEY_ID").expect("需要 HS_OSS_ACCESS_KEY_ID"),
+            std::env::var("HS_OSS_ACCESS_KEY_SECRET").expect("需要 HS_OSS_ACCESS_KEY_SECRET"),
+        )
+        .expect("构造客户端");
+
+        let missing = "originals/__probe_should_not_exist__";
+        assert!(
+            store.head(missing).await.expect("HEAD 应当成功").is_none(),
+            "这个 key 不该存在"
+        );
+        store
+            .delete(missing)
+            .await
+            .expect("删除不存在的对象应当幂等成功");
+        let _ = store.list("originals/").await.expect("列举应当成功");
+    }
+}

@@ -8,9 +8,18 @@ use std::fmt;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OssSettings {
     pub bucket: String,
-    /// 形如 `https://media-home-storage.oss-cn-chengdu.aliyuncs.com`。
+    /// 形如 `https://media-home-storage.oss-cn-chengdu.aliyuncs.com`——给浏览器直传用。
     pub endpoint: String,
+    /// 区域级地址，服务端调用 OSS REST API 用（path-style）。
+    pub api_endpoint: String,
     pub region: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StsSettings {
+    pub endpoint: String,
+    pub role_arn: String,
+    pub session_name: String,
 }
 
 /// 带密钥的配置。`Debug` 手工实现并对密钥做遮蔽，
@@ -43,6 +52,8 @@ pub struct AppConfig {
     pub secrets: Secrets,
     /// 媒体域名，用于拼 CDN 签名 URL。
     pub media_host: String,
+    /// 没有配置 STS 时，分片上传不可用（≤100 MiB 的路径仍可用）。
+    pub sts: Option<StsSettings>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,6 +78,11 @@ const REQUIRED: [&str; 6] = [
     "HS_CDN_AUTH_KEY",
 ];
 
+/// 必需变量的名字，供启动日志与 runbook 引用。
+pub fn required_variables() -> &'static [&'static str] {
+    &REQUIRED
+}
+
 /// 从环境变量读配置；缺失项一次性全部报出来，而不是一个个试。
 pub fn from_env() -> Result<AppConfig, ConfigError> {
     let mut missing = Vec::new();
@@ -88,15 +104,30 @@ pub fn from_env() -> Result<AppConfig, ConfigError> {
         std::env::var("HS_MEDIA_HOST").unwrap_or_else(|_| "media-home-storage.beargod.cool".into());
 
     if !missing.is_empty() {
-        debug_assert_eq!(missing.len(), REQUIRED.len().min(missing.len()));
         return Err(ConfigError { missing });
     }
+
+    let region = region.expect("已确认存在");
+    let api_endpoint = std::env::var("HS_OSS_API_ENDPOINT")
+        .unwrap_or_else(|_| format!("https://oss-{region}.aliyuncs.com"));
+
+    // STS 是可选的：没有它，分片上传不可用，但其余功能照常。
+    let sts = std::env::var("HS_STS_ROLE_ARN")
+        .ok()
+        .map(|role_arn| StsSettings {
+            endpoint: std::env::var("HS_STS_ENDPOINT")
+                .unwrap_or_else(|_| "https://sts.aliyuncs.com".to_owned()),
+            role_arn,
+            session_name: std::env::var("HS_STS_SESSION_NAME")
+                .unwrap_or_else(|_| "home-storage".to_owned()),
+        });
 
     Ok(AppConfig {
         oss: OssSettings {
             bucket: bucket.expect("已确认存在"),
             endpoint: endpoint.expect("已确认存在"),
-            region: region.expect("已确认存在"),
+            api_endpoint,
+            region,
         },
         secrets: Secrets {
             access_key_id: access_key_id.expect("已确认存在"),
@@ -104,6 +135,7 @@ pub fn from_env() -> Result<AppConfig, ConfigError> {
             cdn_auth_key: cdn_auth_key.expect("已确认存在"),
         },
         media_host,
+        sts,
     })
 }
 
@@ -113,6 +145,7 @@ pub fn for_tests() -> AppConfig {
         oss: OssSettings {
             bucket: "media-home-storage".to_owned(),
             endpoint: "https://media-home-storage.oss-cn-chengdu.aliyuncs.com".to_owned(),
+            api_endpoint: "https://oss-cn-chengdu.aliyuncs.com".to_owned(),
             region: "cn-chengdu".to_owned(),
         },
         secrets: Secrets {
@@ -121,6 +154,7 @@ pub fn for_tests() -> AppConfig {
             cdn_auth_key: "example-cdn-key".to_owned(),
         },
         media_host: "media-home-storage.beargod.cool".to_owned(),
+        sts: None,
     }
 }
 

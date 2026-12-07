@@ -7,7 +7,9 @@
 //! 我们本来就要为 STS `AssumeRole` 自带 HTTP 客户端，而这三个操作在已有
 //! V4 原语之上只需要一个请求签名器。
 
+pub mod list_xml;
 pub mod memory;
+pub mod oss;
 pub mod unavailable;
 
 use async_trait::async_trait;

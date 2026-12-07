@@ -6,6 +6,10 @@
 //! 这里先定接口，让上传端点能被离线测试。
 
 use async_trait::async_trait;
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
+use hmac::{Hmac, Mac};
+use sha1::Sha1;
 
 use crate::objects::StoreError;
 
@@ -45,6 +49,175 @@ impl StsProvider for UnavailableStsProvider {
         _ttl_seconds: i64,
     ) -> Result<StsCredentials, StoreError> {
         Err(StoreError::new("STS 尚未接入（见 #26）"))
+    }
+}
+
+/// 真实实现：调用阿里云 STS 的 `AssumeRole`。
+///
+/// STS 是 **RPC 风格**接口，签名方式与 OSS 的 REST V4 完全不同（不能用
+/// `sign::v4`）：先把参数按名排序、RFC3986 编码拼成规范化查询串，再对
+/// `"POST&<pct(/)>&<pct(canonical)>"` 做 HMAC-SHA1，最后 Base64。
+///
+/// **未在真实环境验证过**：需要真凭据。首次连通时若拿到
+/// `SignatureDoesNotMatch`，先核对 `rpc_encode` 是否把 `*` 之类也编码了。
+pub struct AliyunStsProvider {
+    client: reqwest::Client,
+    endpoint: String,
+    bucket: String,
+    role_arn: String,
+    access_key_id: String,
+    access_key_secret: String,
+    session_name: String,
+}
+
+fn rpc_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(char::from(byte));
+            }
+            b' ' => out.push_str("%20"),
+            other => out.push_str(&format!("%{other:02X}")),
+        }
+    }
+    out
+}
+
+fn hmac_sha1(key: &[u8], message: &[u8]) -> Vec<u8> {
+    let mut mac = Hmac::<Sha1>::new_from_slice(key).expect("HMAC 接受任意长度密钥");
+    mac.update(message);
+    mac.finalize().into_bytes().to_vec()
+}
+
+/// 把会话策略收敛到单个对象 key（#2：会话策略与角色策略取交集）。
+fn session_policy(bucket: &str, key: &str) -> String {
+    format!(
+        concat!(
+            r#"{{"Version":"1","Statement":[{{"Effect":"Allow","Action":["#,
+            r#""oss:PutObject","oss:AbortMultipartUpload","oss:ListParts"],"#,
+            r#""Resource":["acs:oss:*:*:{bucket}/{key}"]}}]}}"#
+        ),
+        bucket = bucket,
+        key = key
+    )
+}
+
+impl AliyunStsProvider {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        endpoint: impl Into<String>,
+        bucket: impl Into<String>,
+        role_arn: impl Into<String>,
+        access_key_id: impl Into<String>,
+        access_key_secret: impl Into<String>,
+        session_name: impl Into<String>,
+    ) -> Result<Self, StoreError> {
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(15))
+            .build()
+            .map_err(|error| StoreError::new(format!("构造 STS 客户端失败：{error}")))?;
+        Ok(Self {
+            client,
+            endpoint: endpoint.into(),
+            bucket: bucket.into(),
+            role_arn: role_arn.into(),
+            access_key_id: access_key_id.into(),
+            access_key_secret: access_key_secret.into(),
+            session_name: session_name.into(),
+        })
+    }
+}
+
+#[async_trait]
+impl StsProvider for AliyunStsProvider {
+    async fn assume_role(
+        &self,
+        key_prefix: &str,
+        ttl_seconds: i64,
+    ) -> Result<StsCredentials, StoreError> {
+        let now = crate::clock::now_ms();
+        let (year, month, day, hour, minute, second, _) = crate::timefmt::split(now);
+        let timestamp = format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z");
+
+        let mut nonce_bytes = [0u8; 16];
+        getrandom::getrandom(&mut nonce_bytes).map_err(|_| StoreError::new("生成随机串失败"))?;
+        let nonce = crate::sign::v4::to_hex(&nonce_bytes);
+
+        let policy = session_policy(&self.bucket, key_prefix);
+
+        let params: Vec<(&str, String)> = vec![
+            ("Action", "AssumeRole".to_owned()),
+            ("Version", "2015-04-01".to_owned()),
+            ("Format", "JSON".to_owned()),
+            ("AccessKeyId", self.access_key_id.clone()),
+            ("SignatureMethod", "HMAC-SHA1".to_owned()),
+            ("SignatureVersion", "1.0".to_owned()),
+            ("SignatureNonce", nonce),
+            ("Timestamp", timestamp),
+            ("RoleArn", self.role_arn.clone()),
+            ("RoleSessionName", self.session_name.clone()),
+            ("DurationSeconds", ttl_seconds.to_string()),
+            ("Policy", policy),
+        ];
+
+        let mut encoded: Vec<(String, String)> = params
+            .iter()
+            .map(|(name, value)| (rpc_encode(name), rpc_encode(value)))
+            .collect();
+        encoded.sort();
+        let canonical = encoded
+            .iter()
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect::<Vec<_>>()
+            .join("&");
+
+        let string_to_sign = format!("POST&{}&{}", rpc_encode("/"), rpc_encode(&canonical));
+        let signing_key = format!("{}&", self.access_key_secret);
+        let signature =
+            STANDARD.encode(hmac_sha1(signing_key.as_bytes(), string_to_sign.as_bytes()));
+
+        let mut form: Vec<(String, String)> = encoded;
+        form.push(("Signature".to_owned(), rpc_encode(&signature)));
+
+        let response = self
+            .client
+            .post(&self.endpoint)
+            .form(&form)
+            .send()
+            .await
+            .map_err(|error| StoreError::new(format!("请求 STS 失败：{error}")))?;
+
+        let status = response.status();
+        let body = response
+            .text()
+            .await
+            .map_err(|error| StoreError::new(format!("读取 STS 响应失败：{error}")))?;
+
+        if !status.is_success() {
+            return Err(StoreError::new(format!(
+                "AssumeRole 失败（{status}）：{body}"
+            )));
+        }
+
+        let payload: serde_json::Value = serde_json::from_str(&body)
+            .map_err(|error| StoreError::new(format!("解析 STS 响应失败：{error}")))?;
+        let credentials = &payload["Credentials"];
+        let pick = |field: &str| {
+            credentials[field]
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| StoreError::new(format!("STS 响应缺少 Credentials.{field}")))
+        };
+
+        Ok(StsCredentials {
+            access_key_id: pick("AccessKeyId")?,
+            access_key_secret: pick("AccessKeySecret")?,
+            security_token: pick("SecurityToken")?,
+            // 用本地时间 + 请求的时长，不去解析服务端返回的 Expiration：
+            // 差几秒不影响使用，而解析又是一种没验过的格式。
+            expires_at_ms: now + ttl_seconds * 1_000,
+        })
     }
 }
 

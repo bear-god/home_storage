@@ -5,8 +5,10 @@
 use std::sync::Arc;
 
 use home_storage_backend::config;
+use home_storage_backend::objects::oss::OssStore;
 use home_storage_backend::objects::unavailable::UnavailableStore;
-use home_storage_backend::sts::UnavailableStsProvider;
+use home_storage_backend::objects::ObjectStore;
+use home_storage_backend::sts::{AliyunStsProvider, StsProvider, UnavailableStsProvider};
 use home_storage_backend::{api::AppState, app, cli};
 use tracing_subscriber::EnvFilter;
 
@@ -43,15 +45,43 @@ async fn main() {
         }
     };
 
-    // 对象存储与 STS 的真实实现属于 #26。在那之前进程能起来、健康检查能过，
-    // 但上传相关端点会明确报错，而不是悄悄用内存实现让人以为可用。
-    tracing::warn!("对象存储与 STS 尚未接入（#26），上传相关端点会返回 500");
-    let state = AppState::new(
-        pool,
-        Arc::new(UnavailableStore),
-        Arc::new(UnavailableStsProvider),
-        Arc::new(config),
-    );
+    // 对象存储走真实实现；构造失败才退回「明确失败」的实现，而不是悄悄换成内存版。
+    let store: Arc<dyn ObjectStore> = match OssStore::new(
+        &config.oss.api_endpoint,
+        &config.oss.bucket,
+        &config.oss.region,
+        &config.secrets.access_key_id,
+        &config.secrets.access_key_secret,
+    ) {
+        Ok(store) => Arc::new(store),
+        Err(error) => {
+            tracing::error!("构造 OSS 客户端失败：{error}");
+            Arc::new(UnavailableStore)
+        }
+    };
+
+    let sts: Arc<dyn StsProvider> = match &config.sts {
+        Some(settings) => match AliyunStsProvider::new(
+            &settings.endpoint,
+            &config.oss.bucket,
+            &settings.role_arn,
+            &config.secrets.access_key_id,
+            &config.secrets.access_key_secret,
+            &settings.session_name,
+        ) {
+            Ok(provider) => Arc::new(provider),
+            Err(error) => {
+                tracing::error!("构造 STS 客户端失败：{error}");
+                Arc::new(UnavailableStsProvider)
+            }
+        },
+        None => {
+            tracing::warn!("未配置 HS_STS_ROLE_ARN：超过 100 MiB 的分片上传不可用");
+            Arc::new(UnavailableStsProvider)
+        }
+    };
+
+    let state = AppState::new(pool, store, sts, Arc::new(config));
 
     let bind = std::env::var("HS_BIND").unwrap_or_else(|_| DEFAULT_BIND.to_string());
 
