@@ -47,7 +47,7 @@ fn session_token(headers: &HeaderMap) -> Option<String> {
 }
 
 /// 解析会话，并在需要时做滑动续期。
-async fn require_session(
+pub(crate) async fn require_session(
     state: &AppState,
     headers: &HeaderMap,
 ) -> Result<(store::SessionRow, store::Member), ApiError> {
@@ -191,13 +191,12 @@ mod tests {
     use tower::ServiceExt;
 
     async fn state() -> AppState {
-        let pool = crate::db::connect_with("sqlite::memory:", 1).await.unwrap();
-        crate::db::migrate(&pool).await.unwrap();
+        let (state, _store) = crate::api::test_state().await;
         let hash = password::hash_password("secret").unwrap();
-        store::create_member(&pool, "m1", "mom", &hash, true, 0)
+        store::create_member(&state.db, "m1", "mom", &hash, true, 0)
             .await
             .unwrap();
-        AppState::new(pool)
+        state
     }
 
     async fn send(state: &AppState, request: Request<Body>) -> (StatusCode, HeaderMap, Value) {

@@ -19,6 +19,15 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --all
       - name: 冒烟测试（真的把进程起来再问它）
+        env:
+          # 进程启动时会校验配置；这里给的是哨兵值，不连任何真实服务。
+          HS_OSS_BUCKET: test-bucket
+          HS_OSS_ENDPOINT: https://test-bucket.oss-cn-chengdu.aliyuncs.com
+          HS_OSS_REGION: cn-chengdu
+          HS_OSS_ACCESS_KEY_ID: LTAITESTSENTINEL
+          HS_OSS_ACCESS_KEY_SECRET: test-secret
+          HS_CDN_AUTH_KEY: test-cdn-key
+          HS_DATA_DIR: ${{ runner.temp }}/home-storage-data
         run: |
           # 单测只能证明 handler 逻辑对，证明不了二进制能起。
           cargo run --quiet --bin home_storage &

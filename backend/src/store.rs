@@ -154,6 +154,151 @@ pub async fn revoke_session(pool: &SqlitePool, id: &str, now_ms: i64) -> Result<
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// 上传意图 / 文件
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct FileRow {
+    pub id: String,
+    pub object_key: String,
+    pub original_name: String,
+    pub content_type: String,
+    pub size_bytes: i64,
+    pub status: String,
+    pub uploaded_by: String,
+    pub created_at: i64,
+    pub deleted_at: Option<i64>,
+}
+
+fn file_from_row(row: &SqliteRow) -> FileRow {
+    FileRow {
+        id: row.get("id"),
+        object_key: row.get("object_key"),
+        original_name: row.get("original_name"),
+        content_type: row.get("content_type"),
+        size_bytes: row.get("size_bytes"),
+        status: row.get("status"),
+        uploaded_by: row.get("uploaded_by"),
+        created_at: row.get("created_at"),
+        deleted_at: row.get("deleted_at"),
+    }
+}
+
+pub async fn create_upload(
+    pool: &SqlitePool,
+    id: &str,
+    object_key: &str,
+    original_name: &str,
+    content_type: &str,
+    size_bytes: i64,
+    uploaded_by: &str,
+    now_ms: i64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO files (id, object_key, original_name, content_type, size_bytes,
+                            status, uploaded_by, created_at)
+         VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)",
+    )
+    .bind(id)
+    .bind(object_key)
+    .bind(original_name)
+    .bind(content_type)
+    .bind(size_bytes)
+    .bind(uploaded_by)
+    .bind(now_ms)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn find_file(pool: &SqlitePool, id: &str) -> Result<Option<FileRow>, sqlx::Error> {
+    let row = sqlx::query(
+        "SELECT id, object_key, original_name, content_type, size_bytes,
+                status, uploaded_by, created_at, deleted_at
+           FROM files WHERE id = ?",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.as_ref().map(file_from_row))
+}
+
+/// 展示用的元数据。全部来自客户端，不可信，只影响排版（#8）。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DisplayMeta {
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    pub duration_ms: Option<i64>,
+    pub taken_at: Option<i64>,
+}
+
+/// 把记录推到 `active`。**只有复核通过的调用方才能走到这里**（#8 的信任边界）。
+pub async fn mark_active(
+    pool: &SqlitePool,
+    id: &str,
+    verified_size: i64,
+    meta: DisplayMeta,
+    now_ms: i64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE files
+            SET status = 'active',
+                size_bytes = ?,
+                width = ?, height = ?, duration_ms = ?, taken_at = ?,
+                completed_at = ?, verified_at = ?, last_verify_at = ?
+          WHERE id = ? AND status IN ('pending', 'completed')",
+    )
+    .bind(verified_size)
+    .bind(meta.width)
+    .bind(meta.height)
+    .bind(meta.duration_ms)
+    .bind(meta.taken_at)
+    .bind(now_ms)
+    .bind(now_ms)
+    .bind(now_ms)
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn mark_aborted(pool: &SqlitePool, id: &str) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE files SET status = 'aborted' WHERE id = ? AND status IN ('pending', 'completed')",
+    )
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn upsert_thumb(
+    pool: &SqlitePool,
+    file_id: &str,
+    variant: &str,
+    object_key: &str,
+    format: &str,
+    status: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO thumbs (file_id, variant, object_key, format, status)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (file_id, variant)
+         DO UPDATE SET object_key = excluded.object_key,
+                       format = excluded.format,
+                       status = excluded.status",
+    )
+    .bind(file_id)
+    .bind(variant)
+    .bind(object_key)
+    .bind(format)
+    .bind(status)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

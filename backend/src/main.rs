@@ -1,7 +1,12 @@
-//! 进程入口：子命令、数据库、日志、起服务。
+//! 进程入口：子命令、配置、数据库、日志、起服务。
 //!
 //! 业务逻辑都在 [`home_storage_backend`] 库里，这样集成测试可以直接复用 `app(state)`。
 
+use std::sync::Arc;
+
+use home_storage_backend::config;
+use home_storage_backend::objects::unavailable::UnavailableStore;
+use home_storage_backend::sts::UnavailableStsProvider;
 use home_storage_backend::{api::AppState, app, cli};
 use tracing_subscriber::EnvFilter;
 
@@ -16,11 +21,19 @@ async fn main() {
         )
         .init();
 
-    // 子命令先于一切：`admin create` 不该需要监听端口。
+    // 子命令先于一切：`admin create` 不该需要监听端口，也不该要求 OSS 配置。
     let args: Vec<String> = std::env::args().collect();
     if let Some(code) = cli::maybe_run(&args).await {
         std::process::exit(code);
     }
+
+    let config = match config::from_env() {
+        Ok(config) => config,
+        Err(error) => {
+            tracing::error!("{error}");
+            std::process::exit(1);
+        }
+    };
 
     let pool = match cli::open_database().await {
         Ok(pool) => pool,
@@ -29,7 +42,16 @@ async fn main() {
             std::process::exit(1);
         }
     };
-    let state = AppState::new(pool);
+
+    // 对象存储与 STS 的真实实现属于 #26。在那之前进程能起来、健康检查能过，
+    // 但上传相关端点会明确报错，而不是悄悄用内存实现让人以为可用。
+    tracing::warn!("对象存储与 STS 尚未接入（#26），上传相关端点会返回 500");
+    let state = AppState::new(
+        pool,
+        Arc::new(UnavailableStore),
+        Arc::new(UnavailableStsProvider),
+        Arc::new(config),
+    );
 
     let bind = std::env::var("HS_BIND").unwrap_or_else(|_| DEFAULT_BIND.to_string());
 

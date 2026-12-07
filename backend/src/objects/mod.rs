@@ -8,6 +8,7 @@
 //! V4 原语之上只需要一个请求签名器。
 
 pub mod memory;
+pub mod unavailable;
 
 use async_trait::async_trait;
 
@@ -71,6 +72,13 @@ pub trait ObjectStore: Send + Sync {
     ///
     /// 调用方看到的是「已经翻完页」的结果，分页细节由实现负责。
     async fn list(&self, prefix: &str) -> Result<Vec<ObjectMeta>, StoreError>;
+
+    /// 读对象开头的若干字节。对象不存在时返回 `Ok(None)`。
+    ///
+    /// 用途只有一个：magic bytes 抽检（#12）。服务端读 16 个字节不经过 ECS 的出口带宽，
+    /// 也不会把文件内容泄给客户端。
+    async fn read_prefix(&self, key: &str, max_bytes: usize)
+        -> Result<Option<Vec<u8>>, StoreError>;
 }
 
 #[cfg(test)]

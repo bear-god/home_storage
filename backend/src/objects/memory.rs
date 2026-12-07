@@ -73,6 +73,41 @@ impl ObjectStore for MemoryObjectStore {
             .map(|(_, meta)| meta.clone())
             .collect())
     }
+
+    async fn read_prefix(
+        &self,
+        key: &str,
+        max_bytes: usize,
+    ) -> Result<Option<Vec<u8>>, StoreError> {
+        // 内存实现没有真实内容，只按登记的 `content_type` 造一个合法前缀，
+        // 让 magic 检查在有对象时能通过、对象不存在时返回 None。
+        let Some(meta) = self.head(key).await? else {
+            return Ok(None);
+        };
+        let prefix = canned_prefix(meta.content_type.as_deref(), max_bytes);
+        Ok(Some(prefix))
+    }
+}
+
+fn canned_prefix(content_type: Option<&str>, max_bytes: usize) -> Vec<u8> {
+    let mut bytes: Vec<u8> = match content_type {
+        Some("image/jpeg") => vec![0xFF, 0xD8, 0xFF, 0xE0],
+        Some("image/png") => vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A],
+        Some("image/gif") => b"GIF89a".to_vec(),
+        Some("image/webp") => b"RIFF\x00\x00\x00\x00WEBP".to_vec(),
+        Some("video/webm") => vec![0x1A, 0x45, 0xDF, 0xA3],
+        _ => {
+            // HEIC / MP4 / MOV 都靠 ftyp 识别
+            let mut buffer = b"\x00\x00\x00\x18ftyp".to_vec();
+            buffer.extend_from_slice(match content_type {
+                Some("image/heic") | Some("image/heif") => b"heic",
+                _ => b"isom",
+            });
+            buffer
+        }
+    };
+    bytes.truncate(max_bytes);
+    bytes
 }
 
 #[cfg(test)]

@@ -1,0 +1,776 @@
+//! 上传票据与完成校验（#2 的协议，端点在 #19）。
+//!
+//! 这一组端点是整个信任边界的落点：
+//!
+//! - 发票据时校验类型与大小，并把 key 与 content-type **钉进 policy**；
+//! - 完成时用 `HeadObject` 复核大小、用 magic bytes 抓瞒报的类型；
+//! - `active` 只能由这里的服务端逻辑写入，客户端永远推不动（#8）。
+
+use axum::extract::{Path, State};
+use axum::http::HeaderMap;
+use axum::routing::post;
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::api::auth::require_session;
+use crate::api::{ApiError, AppState};
+use crate::clock;
+use crate::media;
+use crate::sign::policy::{self, PolicyParams};
+use crate::store::{self, FileRow};
+use crate::timefmt;
+
+/// 票据有效期：1 小时。
+const TICKET_TTL_MS: i64 = 60 * 60 * 1000;
+/// 分片路径的 STS 会话时长（#2：单文件 900、分片 3600）。
+const MULTIPART_STS_TTL_SECONDS: i64 = 3_600;
+/// magic bytes 抽检读多少字节。
+const MAGIC_PROBE_BYTES: usize = 16;
+/// 缩略图档位。
+const THUMB_VARIANTS: [&str; 3] = ["320", "1280", "cover"];
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/api/uploads", post(create_upload))
+        .route("/api/uploads/{id}/credentials", post(refresh_credentials))
+        .route("/api/uploads/{id}/thumbnail", post(thumbnail_ticket))
+        .route("/api/uploads/{id}/complete", post(complete_upload))
+        .route("/api/uploads/{id}/abort", post(abort_upload))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateUploadBody {
+    pub filename: String,
+    pub size: i64,
+    pub content_type: String,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct DisplayMetaBody {
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    pub duration_ms: Option<i64>,
+    pub taken_at: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ThumbDeclBody {
+    pub variant: String,
+    pub format: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CompleteBody {
+    pub size: i64,
+    #[serde(default)]
+    pub etag: Option<String>,
+    #[serde(default)]
+    pub meta: Option<DisplayMetaBody>,
+    #[serde(default)]
+    pub thumbs: Vec<ThumbDeclBody>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ThumbnailBody {
+    pub variant: String,
+    pub format: String,
+    pub size: i64,
+}
+
+/// 取一个属于当前成员的 intent。找不到与「不是自己的」都返回 404——
+/// 区分它们等于提供一个「这个 id 存在吗」的探测接口。
+async fn load_owned_file(state: &AppState, member_id: &str, id: &str) -> Result<FileRow, ApiError> {
+    store::find_file(&state.db, id)
+        .await?
+        .filter(|file| file.uploaded_by == member_id)
+        .ok_or_else(ApiError::not_found)
+}
+
+fn thumb_key(file: &FileRow, variant: &str, format: &str) -> String {
+    let (year, month) = timefmt::year_month(file.created_at);
+    format!("thumbs/{year:04}/{month:02}/{}/{variant}.{format}", file.id)
+}
+
+pub async fn create_upload(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<CreateUploadBody>,
+) -> Result<Json<Value>, ApiError> {
+    let (_, member) = require_session(&state, &headers).await?;
+
+    if !media::is_allowed_type(&body.content_type) {
+        return Err(ApiError::bad_request(
+            "content_type_not_allowed",
+            "只收照片与视频",
+        ));
+    }
+    if !media::is_allowed_size(body.size) {
+        return Err(ApiError::bad_request(
+            "size_exceeded",
+            "文件大小超出允许范围",
+        ));
+    }
+
+    let now = clock::now_ms();
+    let id = crate::ids::new_id(now).map_err(|_| ApiError::internal("生成 id 失败"))?;
+    let (year, month) = timefmt::year_month(now);
+    let object_key = format!("originals/{year:04}/{month:02}/{id}");
+
+    store::create_upload(
+        &state.db,
+        &id,
+        &object_key,
+        body.filename.trim(),
+        &body.content_type,
+        body.size,
+        &member.id,
+        now,
+    )
+    .await?;
+
+    let mode = media::mode_for(body.size);
+    let expires_at = now + TICKET_TTL_MS;
+    let mut response = json!({
+        "upload_id": id,
+        "mode": mode.as_str(),
+        "key": object_key,
+        "expires_at": expires_at,
+    });
+
+    match mode {
+        media::UploadMode::Single => {
+            let timestamp = timefmt::iso8601_basic(now);
+            let expiration = timefmt::iso8601_millis(expires_at);
+            let params = PolicyParams {
+                bucket: &state.config.oss.bucket,
+                access_key_id: &state.config.secrets.access_key_id,
+                region: &state.config.oss.region,
+                timestamp: &timestamp,
+                expiration: &expiration,
+                security_token: None,
+                object_key: &object_key,
+                content_type: &body.content_type,
+                content_length: body.size,
+            };
+            let form = policy::post_form(
+                &params,
+                &state.config.secrets.access_key_secret,
+                &state.config.oss.endpoint,
+            )
+            .map_err(|_| ApiError::internal("生成上传票据失败"))?;
+
+            let fields: Vec<Value> = form
+                .fields
+                .iter()
+                .map(|(name, value)| json!([name, value]))
+                .collect();
+            response["post"] = json!({ "url": form.url, "fields": fields });
+        }
+        media::UploadMode::Multipart => {
+            let sts = state
+                .sts
+                .assume_role(&object_key, MULTIPART_STS_TTL_SECONDS)
+                .await
+                .map_err(|_| ApiError::internal("申请临时凭证失败"))?;
+            response["sts"] = json!({
+                "access_key_id": sts.access_key_id,
+                "access_key_secret": sts.access_key_secret,
+                "security_token": sts.security_token,
+                "expires_at": sts.expires_at_ms,
+            });
+            response["part_size"] = json!(media::PART_SIZE);
+        }
+    }
+
+    Ok(Json(response))
+}
+
+pub async fn refresh_credentials(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let (_, member) = require_session(&state, &headers).await?;
+    let file = load_owned_file(&state, &member.id, &id).await?;
+
+    let sts = state
+        .sts
+        .assume_role(&file.object_key, MULTIPART_STS_TTL_SECONDS)
+        .await
+        .map_err(|_| ApiError::internal("申请临时凭证失败"))?;
+
+    Ok(Json(json!({
+        "upload_id": file.id,
+        "key": file.object_key,
+        "sts": {
+            "access_key_id": sts.access_key_id,
+            "access_key_secret": sts.access_key_secret,
+            "security_token": sts.security_token,
+            "expires_at": sts.expires_at_ms,
+        },
+        "part_size": media::PART_SIZE,
+    })))
+}
+
+pub async fn thumbnail_ticket(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<ThumbnailBody>,
+) -> Result<Json<Value>, ApiError> {
+    let (_, member) = require_session(&state, &headers).await?;
+    let file = load_owned_file(&state, &member.id, &id).await?;
+
+    if !THUMB_VARIANTS.contains(&body.variant.as_str()) {
+        return Err(ApiError::bad_request("invalid_variant", "未知的缩略图档位"));
+    }
+    let content_type = match body.format.as_str() {
+        "webp" => "image/webp",
+        "jpeg" => "image/jpeg",
+        _ => {
+            return Err(ApiError::bad_request(
+                "invalid_format",
+                "缩略图只收 webp 或 jpeg",
+            ))
+        }
+    };
+    if !media::is_allowed_size(body.size) {
+        return Err(ApiError::bad_request("size_exceeded", "缩略图大小非法"));
+    }
+
+    let key = thumb_key(&file, &body.variant, &body.format);
+    let now = clock::now_ms();
+    let expires_at = now + TICKET_TTL_MS;
+    let timestamp = timefmt::iso8601_basic(now);
+    let expiration = timefmt::iso8601_millis(expires_at);
+    let params = PolicyParams {
+        bucket: &state.config.oss.bucket,
+        access_key_id: &state.config.secrets.access_key_id,
+        region: &state.config.oss.region,
+        timestamp: &timestamp,
+        expiration: &expiration,
+        security_token: None,
+        object_key: &key,
+        content_type,
+        content_length: body.size,
+    };
+    let form = policy::post_form(
+        &params,
+        &state.config.secrets.access_key_secret,
+        &state.config.oss.endpoint,
+    )
+    .map_err(|_| ApiError::internal("生成缩略图票据失败"))?;
+
+    let fields: Vec<Value> = form
+        .fields
+        .iter()
+        .map(|(name, value)| json!([name, value]))
+        .collect();
+
+    Ok(Json(json!({
+        "key": key,
+        "expires_at": expires_at,
+        "post": { "url": form.url, "fields": fields },
+    })))
+}
+
+pub async fn complete_upload(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<CompleteBody>,
+) -> Result<Json<Value>, ApiError> {
+    let (_, member) = require_session(&state, &headers).await?;
+    let file = load_owned_file(&state, &member.id, &id).await?;
+
+    // 已经 active 的直接返回：complete 必须幂等（#2）。
+    if file.status == "active" {
+        return Ok(Json(json!({ "id": file.id, "status": "active" })));
+    }
+    if !matches!(file.status.as_str(), "pending" | "completed") {
+        return Err(ApiError::conflict(
+            "conflict",
+            "这条上传已经结束，无法再完成",
+        ));
+    }
+
+    let Some(object) = state
+        .store
+        .head(&file.object_key)
+        .await
+        .map_err(|_| ApiError::internal("查询对象失败"))?
+    else {
+        // 对象还没可见：让客户端重试（#2 的 409 upload_not_visible）。
+        return Err(ApiError::conflict(
+            "upload_not_visible",
+            "对象还没落到存储上，请稍后重试",
+        ));
+    };
+
+    if object.size != body.size {
+        return Err(ApiError::conflict(
+            "size_mismatch",
+            "申报大小与实际对象不一致",
+        ));
+    }
+    if let Some(actual) = object.content_type.as_deref() {
+        if actual != file.content_type {
+            return Err(ApiError::conflict(
+                "content_type_mismatch",
+                "申报类型与实际对象不一致",
+            ));
+        }
+    }
+
+    // magic bytes 抽检：抓「声称是图片、其实是 HTML」这类瞒报。
+    let prefix = state
+        .store
+        .read_prefix(&file.object_key, MAGIC_PROBE_BYTES)
+        .await
+        .map_err(|_| ApiError::internal("读取对象头失败"))?;
+    if let Some(prefix) = prefix {
+        if !media::magic_matches(&file.content_type, &prefix) {
+            // 删掉这个对象：它永远不会被任何记录引用。
+            let _ = state.store.delete(&file.object_key).await;
+            return Err(ApiError::bad_request(
+                "magic_mismatch",
+                "文件内容与申报类型不符，已拒绝",
+            ));
+        }
+    }
+
+    let now = clock::now_ms();
+    let meta = body.meta.unwrap_or_default();
+    let taken_at = meta.taken_at.map(|value| media::clamp_taken_at(value, now));
+    store::mark_active(
+        &state.db,
+        &file.id,
+        object.size,
+        store::DisplayMeta {
+            width: meta.width,
+            height: meta.height,
+            duration_ms: meta.duration_ms,
+            taken_at,
+        },
+        now,
+    )
+    .await?;
+
+    // 声明的缩略图逐个核对：不在桶里的记 failed，但**不影响主文件转 active**（#2）。
+    let mut thumbs_present = Vec::new();
+    for decl in &body.thumbs {
+        if !THUMB_VARIANTS.contains(&decl.variant.as_str()) {
+            continue;
+        }
+        if !matches!(decl.format.as_str(), "webp" | "jpeg") {
+            continue;
+        }
+        let key = thumb_key(&file, &decl.variant, &decl.format);
+        let exists = state
+            .store
+            .head(&key)
+            .await
+            .map_err(|_| ApiError::internal("查询缩略图失败"))?
+            .is_some();
+        let status = if exists { "present" } else { "failed" };
+        store::upsert_thumb(
+            &state.db,
+            &file.id,
+            &decl.variant,
+            &key,
+            &decl.format,
+            status,
+        )
+        .await?;
+        if exists {
+            thumbs_present.push(decl.variant.clone());
+        }
+    }
+
+    Ok(Json(json!({
+        "id": file.id,
+        "status": "active",
+        "thumbs_present": thumbs_present,
+    })))
+}
+
+pub async fn abort_upload(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let (_, member) = require_session(&state, &headers).await?;
+    let file = load_owned_file(&state, &member.id, &id).await?;
+
+    if file.status == "active" {
+        return Err(ApiError::conflict("conflict", "已经完成的文件不能中止"));
+    }
+
+    store::mark_aborted(&state.db, &file.id).await?;
+    // 对象可能已经传了一半：删掉它，别留孤儿（#11）。
+    let _ = state.store.delete(&file.object_key).await;
+
+    Ok(Json(json!({ "id": file.id, "status": "aborted" })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth::password;
+    use crate::objects::memory::MemoryObjectStore;
+    use crate::objects::ObjectMeta;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use http_body_util::BodyExt;
+    use std::sync::Arc;
+    use tower::ServiceExt;
+
+    struct Session {
+        state: AppState,
+        store: Arc<MemoryObjectStore>,
+        token: String,
+    }
+
+    async fn authed() -> Session {
+        let (state, store) = crate::api::test_state().await;
+        let hash = password::hash_password("secret").unwrap();
+        store::create_member(&state.db, "m1", "mom", &hash, false, 0)
+            .await
+            .unwrap();
+        let token = "test-session-token";
+        store::create_session(
+            &state.db,
+            &crate::auth::token::hash_hex(token),
+            "m1",
+            clock::now_ms(),
+            None,
+        )
+        .await
+        .unwrap();
+        Session {
+            state,
+            store,
+            token: token.to_owned(),
+        }
+    }
+
+    fn post_json(uri: &str, token: &str, body: Value) -> Request<Body> {
+        Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header("content-type", "application/json")
+            .header("cookie", format!("hs_session={token}"))
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    }
+
+    async fn send(session: &Session, request: Request<Body>) -> (StatusCode, Value) {
+        let response = crate::app(session.state.clone())
+            .oneshot(request)
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let value = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes).unwrap()
+        };
+        (status, value)
+    }
+
+    fn create_body(size: i64, content_type: &str) -> Value {
+        json!({ "filename": "a.jpg", "size": size, "content_type": content_type })
+    }
+
+    #[tokio::test]
+    async fn single_path_returns_a_policy_ticket() {
+        let session = authed().await;
+        let (status, body) = send(
+            &session,
+            post_json(
+                "/api/uploads",
+                &session.token,
+                create_body(1_024, "image/jpeg"),
+            ),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["mode"], "single");
+        let key = body["key"].as_str().unwrap();
+        assert!(key.starts_with("originals/"), "{key}");
+
+        let fields = body["post"]["fields"].as_array().unwrap();
+        for required in ["key", "policy", "x-oss-signature", "x-oss-credential"] {
+            assert!(
+                fields.iter().any(|pair| pair[0] == required),
+                "票据缺少 {required}"
+            );
+        }
+        assert!(body["sts"].is_null(), "单文件路径不该下发 STS");
+    }
+
+    #[tokio::test]
+    async fn multipart_path_returns_sts_and_part_size() {
+        let session = authed().await;
+        let big = media::SINGLE_PATH_LIMIT + 1;
+        let (status, body) = send(
+            &session,
+            post_json(
+                "/api/uploads",
+                &session.token,
+                create_body(big, "video/mp4"),
+            ),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["mode"], "multipart");
+        assert_eq!(body["part_size"], media::PART_SIZE);
+        assert!(body["sts"]["security_token"].is_string());
+    }
+
+    #[tokio::test]
+    async fn rejects_unsupported_types_and_oversize() {
+        let session = authed().await;
+        let (status, body) = send(
+            &session,
+            post_json("/api/uploads", &session.token, create_body(10, "text/html")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"]["code"], "content_type_not_allowed");
+
+        let (status, body) = send(
+            &session,
+            post_json(
+                "/api/uploads",
+                &session.token,
+                create_body(media::MAX_BYTES + 1, "image/jpeg"),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"]["code"], "size_exceeded");
+    }
+
+    async fn create_and_get_key(session: &Session, size: i64, content_type: &str) -> String {
+        let (_, body) = send(
+            session,
+            post_json(
+                "/api/uploads",
+                &session.token,
+                create_body(size, content_type),
+            ),
+        )
+        .await;
+        body["key"].as_str().unwrap().to_owned()
+    }
+
+    #[tokio::test]
+    async fn complete_before_the_object_lands_is_a_retryable_conflict() {
+        let session = authed().await;
+        let key = create_and_get_key(&session, 1_024, "image/jpeg").await;
+        let id = key.rsplit('/').next().unwrap().to_owned();
+
+        let (status, body) = send(
+            &session,
+            post_json(
+                &format!("/api/uploads/{id}/complete"),
+                &session.token,
+                json!({ "size": 1_024 }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["error"]["code"], "upload_not_visible");
+    }
+
+    #[tokio::test]
+    async fn complete_activates_the_file_and_is_idempotent() {
+        let session = authed().await;
+        let key = create_and_get_key(&session, 1_024, "image/jpeg").await;
+        let id = key.rsplit('/').next().unwrap().to_owned();
+
+        let mut meta = ObjectMeta::new(key.clone(), 1_024);
+        meta.content_type = Some("image/jpeg".to_owned());
+        session.store.put(meta);
+
+        let request = || {
+            post_json(
+                &format!("/api/uploads/{id}/complete"),
+                &session.token,
+                json!({ "size": 1_024, "meta": { "width": 4, "height": 3, "taken_at": 1_700_000_000_000i64 } }),
+            )
+        };
+
+        let (status, body) = send(&session, request()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["status"], "active");
+
+        let row = store::find_file(&session.state.db, &id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.status, "active");
+        assert_eq!(row.size_bytes, 1_024);
+
+        // 再调一次：幂等返回 active，不报错。
+        let (status, body) = send(&session, request()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["status"], "active");
+    }
+
+    #[tokio::test]
+    async fn complete_rejects_a_size_mismatch() {
+        let session = authed().await;
+        let key = create_and_get_key(&session, 1_024, "image/jpeg").await;
+        let id = key.rsplit('/').next().unwrap().to_owned();
+
+        let mut meta = ObjectMeta::new(key.clone(), 2_048);
+        meta.content_type = Some("image/jpeg".to_owned());
+        session.store.put(meta);
+
+        let (status, body) = send(
+            &session,
+            post_json(
+                &format!("/api/uploads/{id}/complete"),
+                &session.token,
+                json!({ "size": 2_048 }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["error"]["code"], "size_mismatch");
+    }
+
+    #[tokio::test]
+    async fn complete_deletes_an_object_whose_bytes_lie_about_their_type() {
+        let session = authed().await;
+        let key = create_and_get_key(&session, 1_024, "image/jpeg").await;
+        let id = key.rsplit('/').next().unwrap().to_owned();
+
+        // 没有 content_type：内存实现会造出一个 ftyp 头，与 image/jpeg 的魔数不符。
+        session.store.put(ObjectMeta::new(key.clone(), 1_024));
+
+        let (status, body) = send(
+            &session,
+            post_json(
+                &format!("/api/uploads/{id}/complete"),
+                &session.token,
+                json!({ "size": 1_024 }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"]["code"], "magic_mismatch");
+        assert!(!session.store.contains(&key), "magic 不符的对象必须被删掉");
+
+        let row = store::find_file(&session.state.db, &id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.status, "pending", "复核失败不应把记录推到 active");
+    }
+
+    #[tokio::test]
+    async fn another_member_cannot_touch_someone_elses_upload() {
+        let session = authed().await;
+        let key = create_and_get_key(&session, 1_024, "image/jpeg").await;
+        let id = key.rsplit('/').next().unwrap().to_owned();
+
+        let hash = password::hash_password("other").unwrap();
+        store::create_member(&session.state.db, "m2", "dad", &hash, false, 0)
+            .await
+            .unwrap();
+        let other_token = "other-token";
+        store::create_session(
+            &session.state.db,
+            &crate::auth::token::hash_hex(other_token),
+            "m2",
+            clock::now_ms(),
+            None,
+        )
+        .await
+        .unwrap();
+
+        let mut meta = ObjectMeta::new(key.clone(), 1_024);
+        meta.content_type = Some("image/jpeg".to_owned());
+        session.store.put(meta);
+
+        let (status, body) = send(
+            &session,
+            post_json(
+                &format!("/api/uploads/{id}/complete"),
+                other_token,
+                json!({ "size": 1_024 }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["error"]["code"], "not_found");
+    }
+
+    #[tokio::test]
+    async fn abort_marks_the_intent_and_removes_the_object() {
+        let session = authed().await;
+        let key = create_and_get_key(&session, 1_024, "image/jpeg").await;
+        let id = key.rsplit('/').next().unwrap().to_owned();
+        session.store.put(ObjectMeta::new(key.clone(), 1_024));
+
+        let (status, body) = send(
+            &session,
+            post_json(
+                &format!("/api/uploads/{id}/abort"),
+                &session.token,
+                json!({}),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["status"], "aborted");
+        assert!(!session.store.contains(&key));
+
+        let row = store::find_file(&session.state.db, &id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.status, "aborted");
+    }
+
+    #[tokio::test]
+    async fn thumbnail_ticket_derives_the_key_server_side() {
+        let session = authed().await;
+        let key = create_and_get_key(&session, 4_096, "image/jpeg").await;
+        let id = key.rsplit('/').next().unwrap().to_owned();
+
+        let (status, body) = send(
+            &session,
+            post_json(
+                &format!("/api/uploads/{id}/thumbnail"),
+                &session.token,
+                json!({ "variant": "320", "format": "webp", "size": 2_048 }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let thumb_key = body["key"].as_str().unwrap();
+        assert!(thumb_key.starts_with("thumbs/"), "{thumb_key}");
+        assert!(thumb_key.ends_with("/320.webp"), "{thumb_key}");
+
+        // 未知档位必须拒绝
+        let (status, body) = send(
+            &session,
+            post_json(
+                &format!("/api/uploads/{id}/thumbnail"),
+                &session.token,
+                json!({ "variant": "999", "format": "webp", "size": 2_048 }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"]["code"], "invalid_variant");
+    }
+}
