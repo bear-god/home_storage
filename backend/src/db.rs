@@ -1,0 +1,136 @@
+//! SQLite 连接与迁移。
+//!
+//! 两个 PRAGMA 是**连接级**的，不能写进迁移文件：
+//! - `foreign_keys` 默认关闭，不设的话外键约束形同虚设；
+//! - `journal_mode = WAL` 是让「写的时候还能读」成立的前提（#8）。
+
+use std::str::FromStr;
+use std::time::Duration;
+
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+use sqlx::SqlitePool;
+
+/// 默认连接池上限。家庭量级下这个数是富余的，写并发本来就只有单写者。
+pub const DEFAULT_MAX_CONNECTIONS: u32 = 4;
+
+/// 打开一个连接池，并在每条连接上设好 PRAGMA。
+pub async fn connect(url: &str) -> Result<SqlitePool, sqlx::Error> {
+    connect_with(url, DEFAULT_MAX_CONNECTIONS).await
+}
+
+/// 同 [`connect`]，但可以指定连接数。
+///
+/// 内存库必须用 `1`：每个连接会各自打开一个**独立的**内存数据库，
+/// 多连接时会看到「迁移跑过了但表不存在」这种假象。
+pub async fn connect_with(url: &str, max_connections: u32) -> Result<SqlitePool, sqlx::Error> {
+    let options = SqliteConnectOptions::from_str(url)?
+        .foreign_keys(true)
+        .journal_mode(SqliteJournalMode::Wal)
+        .busy_timeout(Duration::from_secs(5));
+
+    SqlitePoolOptions::new()
+        .max_connections(max_connections)
+        .connect_with(options)
+        .await
+}
+
+/// 执行 `migrations/` 下的迁移。幂等：已应用的会被跳过。
+pub async fn migrate(pool: &SqlitePool) -> Result<(), sqlx::migrate::MigrateError> {
+    sqlx::migrate!("./migrations").run(pool).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn memory_pool() -> SqlitePool {
+        // 内存库必须单连接，否则每条连接都是独立数据库。
+        connect_with("sqlite::memory:", 1)
+            .await
+            .expect("打开内存库")
+    }
+
+    #[tokio::test]
+    async fn foreign_keys_are_enforced() {
+        let pool = memory_pool().await;
+        let on: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
+            .fetch_one(&pool)
+            .await
+            .expect("读 PRAGMA");
+        assert_eq!(on, 1, "foreign_keys 没打开，外键会被静默忽略");
+    }
+
+    #[tokio::test]
+    async fn migrations_create_expected_objects() {
+        let pool = memory_pool().await;
+        migrate(&pool).await.expect("跑迁移");
+
+        let names: Vec<String> =
+            sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type IN ('table','index')")
+                .fetch_all(&pool)
+                .await
+                .expect("查 sqlite_master");
+
+        for expected in [
+            "members",
+            "files",
+            "thumbs",
+            "sessions",
+            "files_timeline",
+            "sessions_member",
+        ] {
+            assert!(
+                names.iter().any(|n| n == expected),
+                "缺少 {expected}；现有：{names:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn migrations_are_idempotent() {
+        let pool = memory_pool().await;
+        migrate(&pool).await.expect("第一次迁移");
+        migrate(&pool).await.expect("重复迁移应当是空操作");
+    }
+
+    #[tokio::test]
+    async fn foreign_key_violation_is_rejected() {
+        let pool = memory_pool().await;
+        migrate(&pool).await.expect("跑迁移");
+
+        // thumbs.file_id 指向不存在的文件，必须被外键挡住。
+        let err = sqlx::query(
+            "INSERT INTO thumbs (file_id, variant, object_key, format, status)
+             VALUES ('nope', '320', 'thumbs/x/320.webp', 'webp', 'present')",
+        )
+        .execute(&pool)
+        .await;
+
+        assert!(err.is_err(), "外键没有生效：{err:?}");
+    }
+
+    #[tokio::test]
+    async fn status_check_constraint_rejects_unknown_value() {
+        let pool = memory_pool().await;
+        migrate(&pool).await.expect("跑迁移");
+
+        sqlx::query(
+            "INSERT INTO members (id, username, password_hash, is_admin, created_at)
+             VALUES ('m1', 'mom', 'x', 0, 1)",
+        )
+        .execute(&pool)
+        .await
+        .expect("插入成员");
+
+        let err = sqlx::query(
+            "INSERT INTO files (id, object_key, original_name, content_type, size_bytes,
+                                status, uploaded_by, created_at)
+             VALUES ('f1', 'originals/2026/12/f1', 'a.jpg', 'image/jpeg', 10,
+                     'bogus', 'm1', 1)",
+        )
+        .execute(&pool)
+        .await;
+
+        assert!(err.is_err(), "status 的 CHECK 没有生效：{err:?}");
+    }
+}
