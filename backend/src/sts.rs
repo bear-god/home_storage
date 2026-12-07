@@ -180,10 +180,19 @@ impl StsProvider for AliyunStsProvider {
         let mut form: Vec<(String, String)> = encoded;
         form.push(("Signature".to_owned(), rpc_encode(&signature)));
 
+        // 自己拼 body，不用 `.form()`：这些值已经百分号编码过了，
+        // 交给 serde_urlencoded 会再编码一次，签名立刻对不上。
+        let body = form
+            .iter()
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect::<Vec<_>>()
+            .join("&");
+
         let response = self
             .client
             .post(&self.endpoint)
-            .form(&form)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(body)
             .send()
             .await
             .map_err(|error| StoreError::new(format!("请求 STS 失败：{error}")))?;
