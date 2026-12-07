@@ -4,6 +4,8 @@ import type {
   FileListResponse,
   Member,
   Stats,
+  ThumbnailTicket,
+  UploadTicket,
 } from './types'
 
 /** 生产环境指向 `https://hs-api.beargod.cool`；留空表示同源（本地由 Vite 代理）。 */
@@ -92,6 +94,38 @@ export function listFiles(cursor?: string | null): Promise<FileListResponse> {
 
 export function stats(): Promise<Stats> {
   return apiFetch<Stats>('/api/stats')
+}
+
+export function createUpload(body: {
+  filename: string
+  size: number
+  content_type: string
+}): Promise<UploadTicket> {
+  return apiFetch<UploadTicket>('/api/uploads', { method: 'POST', body })
+}
+
+export function completeUpload(
+  uploadId: string,
+  body: unknown,
+): Promise<unknown> {
+  return apiFetch<unknown>(`/api/uploads/${uploadId}/complete`, {
+    method: 'POST',
+    body,
+  })
+}
+
+export function abortUpload(uploadId: string): Promise<void> {
+  return apiFetch<void>(`/api/uploads/${uploadId}/abort`, { method: 'POST' })
+}
+
+export function requestThumbnailTicket(
+  uploadId: string,
+  body: { variant: string; format: string; size: number },
+): Promise<ThumbnailTicket> {
+  return apiFetch<ThumbnailTicket>(`/api/uploads/${uploadId}/thumbnail`, {
+    method: 'POST',
+    body,
+  })
 }
 
 export type { FileItem, Member, Stats }

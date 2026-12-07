@@ -44,6 +44,46 @@ export interface Stats {
   trashed_bytes: number
 }
 
+/** PostObject 表单票据：`url` 是 bucket 域名，`fields` 是必须先 append 的字段（`file` 最后）。 */
+export interface PostTicket {
+  url: string
+  fields: [string, string][]
+}
+
+export interface StsCredentials {
+  access_key_id: string
+  access_key_secret: string
+  security_token: string
+  expires_at: number
+}
+
+export interface SingleTicket {
+  upload_id: string
+  mode: 'single'
+  key: string
+  expires_at: number
+  post: PostTicket
+}
+
+export interface MultipartTicket {
+  upload_id: string
+  mode: 'multipart'
+  key: string
+  expires_at: number
+  bucket: string
+  region: string
+  sts: StsCredentials
+  part_size: number
+}
+
+export type UploadTicket = SingleTicket | MultipartTicket
+
+export interface ThumbnailTicket {
+  key: string
+  expires_at: number
+  post: PostTicket
+}
+
 /** 服务端的统一错误形状：#10 规定 `{"error": {"code", "message"}}`。 */
 export interface ApiErrorPayload {
   error?: {

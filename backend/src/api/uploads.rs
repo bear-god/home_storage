@@ -175,6 +175,10 @@ pub async fn create_upload(
                 .assume_role(&object_key, MULTIPART_STS_TTL_SECONDS)
                 .await
                 .map_err(|_| ApiError::internal("申请临时凭证失败"))?;
+            // 客户端要用 ali-oss 构造实例，必须有 bucket 与 region——
+            // 它们不是秘密，但也不该写死在前端代码里。
+            response["bucket"] = json!(state.config.oss.bucket);
+            response["region"] = json!(state.config.oss.region);
             response["sts"] = json!({
                 "access_key_id": sts.access_key_id,
                 "access_key_secret": sts.access_key_secret,

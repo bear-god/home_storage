@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { stats } from '../api/client'
 import type { Member, Stats } from '../api/types'
+import UploadPanel from './UploadPanel'
 
 interface Props {
   member: Member
@@ -89,8 +90,10 @@ export default function HomePage({ member, onSignOut }: Props) {
         )}
       </section>
 
+      <UploadPanel onUploaded={refresh} />
+
       <section className="rounded-2xl border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500">
-        上传与时间线还在施工中（见 #21 的后半段与 #22）。
+        时间线还在施工中（见 #22，等原型票 #7 定视觉方向）。
       </section>
     </main>
   )
