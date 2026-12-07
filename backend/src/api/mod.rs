@@ -2,6 +2,7 @@
 
 pub mod auth;
 pub mod files;
+pub mod members;
 pub mod uploads;
 
 use std::sync::Arc;

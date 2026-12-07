@@ -40,6 +40,7 @@ pub fn app(state: AppState) -> Router {
         .merge(api::auth::routes())
         .merge(api::uploads::routes())
         .merge(api::files::routes())
+        .merge(api::members::routes())
         .with_state(state)
 }
 

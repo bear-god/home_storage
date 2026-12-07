@@ -515,6 +515,89 @@ pub async fn upsert_thumb(
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// 成员管理（#25）
+// ---------------------------------------------------------------------------
+
+pub async fn list_members(pool: &SqlitePool) -> Result<Vec<Member>, sqlx::Error> {
+    let rows = sqlx::query(
+        "SELECT id, username, password_hash, is_admin, disabled_at
+           FROM members ORDER BY created_at ASC, id ASC",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.iter().map(member_from_row).collect())
+}
+
+/// 还能登录的管理员数量。用来挡住「把最后一个管理员禁用掉」。
+pub async fn count_active_admins(pool: &SqlitePool) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM members WHERE is_admin = 1 AND disabled_at IS NULL",
+    )
+    .fetch_one(pool)
+    .await
+}
+
+pub async fn set_member_disabled(
+    pool: &SqlitePool,
+    id: &str,
+    disabled: bool,
+    now_ms: i64,
+) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query("UPDATE members SET disabled_at = ? WHERE id = ?")
+        .bind(if disabled { Some(now_ms) } else { None })
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+pub async fn update_member_password(
+    pool: &SqlitePool,
+    id: &str,
+    password_hash: &str,
+) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query("UPDATE members SET password_hash = ? WHERE id = ?")
+        .bind(password_hash)
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+/// 撤销某个成员的全部会话。`except` 用于「改密后保留当前这条」。
+pub async fn revoke_member_sessions(
+    pool: &SqlitePool,
+    member_id: &str,
+    except: Option<&str>,
+    now_ms: i64,
+) -> Result<u64, sqlx::Error> {
+    let result = match except {
+        Some(keep) => {
+            sqlx::query(
+                "UPDATE sessions SET revoked_at = ?
+                  WHERE member_id = ? AND revoked_at IS NULL AND id <> ?",
+            )
+            .bind(now_ms)
+            .bind(member_id)
+            .bind(keep)
+            .execute(pool)
+            .await?
+        }
+        None => {
+            sqlx::query(
+                "UPDATE sessions SET revoked_at = ?
+                  WHERE member_id = ? AND revoked_at IS NULL",
+            )
+            .bind(now_ms)
+            .bind(member_id)
+            .execute(pool)
+            .await?
+        }
+    };
+    Ok(result.rows_affected())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
