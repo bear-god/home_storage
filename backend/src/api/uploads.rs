@@ -310,10 +310,15 @@ pub async fn complete_upload(
         ));
     };
 
-    if object.size != body.size {
+    // 权威大小是**发票据时申报的那个**——policy 钉的就是它（#2）。
+    // 请求体里的大小只用来确认客户端没有临时改口。
+    if body.size != file.size_bytes {
+        return Err(ApiError::conflict("size_mismatch", "申报大小与票据不一致"));
+    }
+    if object.size != file.size_bytes {
         return Err(ApiError::conflict(
             "size_mismatch",
-            "申报大小与实际对象不一致",
+            "对象实际大小与申报不一致",
         ));
     }
     if let Some(actual) = object.content_type.as_deref() {
@@ -626,12 +631,36 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn complete_rejects_a_size_mismatch() {
+    async fn complete_rejects_an_object_larger_than_declared() {
         let session = authed().await;
         let key = create_and_get_key(&session, 1_024, "image/jpeg").await;
         let id = key.rsplit('/').next().unwrap().to_owned();
 
+        // 票据申报 1024，对象却是 2048：服务端必须以申报值为准。
         let mut meta = ObjectMeta::new(key.clone(), 2_048);
+        meta.content_type = Some("image/jpeg".to_owned());
+        session.store.put(meta);
+
+        let (status, body) = send(
+            &session,
+            post_json(
+                &format!("/api/uploads/{id}/complete"),
+                &session.token,
+                json!({ "size": 1_024 }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["error"]["code"], "size_mismatch");
+    }
+
+    #[tokio::test]
+    async fn complete_rejects_a_client_that_changes_its_mind() {
+        let session = authed().await;
+        let key = create_and_get_key(&session, 1_024, "image/jpeg").await;
+        let id = key.rsplit('/').next().unwrap().to_owned();
+
+        let mut meta = ObjectMeta::new(key.clone(), 1_024);
         meta.content_type = Some("image/jpeg".to_owned());
         session.store.put(meta);
 
