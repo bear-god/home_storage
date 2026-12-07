@@ -9,10 +9,25 @@ use sha2::{Digest, Sha256};
 
 pub const TOKEN_BYTES: usize = 32;
 
+/// 生成 token 时的错误。
+///
+/// 不直接把 `getrandom::Error` 暴露出去：它是否实现 `std::error::Error`
+/// 取决于 getrandom 的 feature 组合，不该让这个细节漏到调用方。
+#[derive(Debug)]
+pub struct TokenError;
+
+impl std::fmt::Display for TokenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("无法从操作系统获取随机数")
+    }
+}
+
+impl std::error::Error for TokenError {}
+
 /// 生成新 token。熵源来自操作系统。
-pub fn generate() -> Result<String, getrandom::Error> {
+pub fn generate() -> Result<String, TokenError> {
     let mut buffer = [0u8; TOKEN_BYTES];
-    getrandom::getrandom(&mut buffer)?;
+    getrandom::getrandom(&mut buffer).map_err(|_| TokenError)?;
     Ok(URL_SAFE_NO_PAD.encode(buffer))
 }
 
