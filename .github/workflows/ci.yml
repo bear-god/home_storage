@@ -18,6 +18,19 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --all
+      - name: 冒烟测试（真的把进程起来再问它）
+        run: |
+          # 单测只能证明 handler 逻辑对，证明不了二进制能起。
+          cargo run --quiet --bin home_storage &
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8080/api/healthz | grep -q '"ok":true'; then
+              echo "healthz OK"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "healthz 未在 30 秒内就绪" >&2
+          exit 1
 
   web:
     name: Web（typecheck / build）
