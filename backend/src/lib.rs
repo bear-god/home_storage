@@ -14,6 +14,7 @@ pub mod clock;
 pub mod cursor;
 pub mod db;
 pub mod domain;
+pub mod objects;
 pub mod sign;
 pub mod store;
 

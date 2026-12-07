@@ -8,4 +8,5 @@
 
 pub mod cdn;
 pub mod policy;
+pub mod request;
 pub mod v4;
