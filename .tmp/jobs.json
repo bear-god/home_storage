@@ -1,0 +1,2 @@
+﻿{"conclusion":"failure","id":146500065797,"name":"Web（typecheck / build）"}
+{"conclusion":"failure","id":146500066303,"name":"Rust（fmt / clippy / test）"}

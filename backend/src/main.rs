@@ -31,7 +31,8 @@ async fn main() {
         .init();
 
     let bind = std::env::var("HS_BIND").unwrap_or_else(|_| DEFAULT_BIND.to_string());
-    let addr = bind
+    // 必须显式标注类型：`unwrap_or_else` 的闭包返回 `!`，否则这里会被推断成 `!`。
+    let addr: std::net::SocketAddr = bind
         .parse()
         .unwrap_or_else(|_| panic!("HS_BIND 不是合法的监听地址: {bind}"));
 
