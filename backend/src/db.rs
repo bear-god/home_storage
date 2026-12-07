@@ -1,9 +1,10 @@
-//! SQLite 连接与迁移。
+//! 数据库连接与迁移。
 //!
 //! 两个 PRAGMA 是**连接级**的，不能写进迁移文件：
 //! - `foreign_keys` 默认关闭，不设的话外键约束形同虚设；
 //! - `journal_mode = WAL` 是让「写的时候还能读」成立的前提（#8）。
 
+use std::path::Path;
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -12,6 +13,23 @@ use sqlx::SqlitePool;
 
 /// 默认连接池上限。家庭量级下这个数是富余的，写并发本来就只有单写者。
 pub const DEFAULT_MAX_CONNECTIONS: u32 = 4;
+
+fn with_pragmas(options: SqliteConnectOptions) -> SqliteConnectOptions {
+    options
+        .foreign_keys(true)
+        .journal_mode(SqliteJournalMode::Wal)
+        .busy_timeout(Duration::from_secs(5))
+}
+
+async fn pool_from(
+    options: SqliteConnectOptions,
+    max_connections: u32,
+) -> Result<SqlitePool, sqlx::Error> {
+    SqlitePoolOptions::new()
+        .max_connections(max_connections)
+        .connect_with(options)
+        .await
+}
 
 /// 打开一个连接池，并在每条连接上设好 PRAGMA。
 pub async fn connect(url: &str) -> Result<SqlitePool, sqlx::Error> {
@@ -23,15 +41,20 @@ pub async fn connect(url: &str) -> Result<SqlitePool, sqlx::Error> {
 /// 内存库必须用 `1`：每个连接会各自打开一个**独立的**内存数据库，
 /// 多连接时会看到「迁移跑过了但表不存在」这种假象。
 pub async fn connect_with(url: &str, max_connections: u32) -> Result<SqlitePool, sqlx::Error> {
-    let options = SqliteConnectOptions::from_str(url)?
-        .foreign_keys(true)
-        .journal_mode(SqliteJournalMode::Wal)
-        .busy_timeout(Duration::from_secs(5));
+    let options = with_pragmas(SqliteConnectOptions::from_str(url)?);
+    pool_from(options, max_connections).await
+}
 
-    SqlitePoolOptions::new()
-        .max_connections(max_connections)
-        .connect_with(options)
-        .await
+/// 按文件路径打开，文件不存在则创建。
+///
+/// 不用 URL 拼路径，是为了绕开 Windows 盘符与反斜杠在 `sqlite://` 里的转义问题。
+pub async fn connect_file(path: &Path, max_connections: u32) -> Result<SqlitePool, sqlx::Error> {
+    let options = with_pragmas(
+        SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(true),
+    );
+    pool_from(options, max_connections).await
 }
 
 /// 执行 `migrations/` 下的迁移。幂等：已应用的会被跳过。
@@ -132,5 +155,24 @@ mod tests {
         .await;
 
         assert!(err.is_err(), "status 的 CHECK 没有生效：{err:?}");
+    }
+
+    /// 文件路径打开方式必须真的落盘并可重复打开。
+    #[tokio::test]
+    async fn connect_file_creates_and_reopens() {
+        let dir = std::env::temp_dir().join(format!("hs-db-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("test.db");
+        let _ = std::fs::remove_file(&path);
+
+        let pool = connect_file(&path, 1).await.expect("创建数据库文件");
+        migrate(&pool).await.expect("跑迁移");
+        pool.close().await;
+        assert!(path.exists(), "数据库文件应当已创建");
+
+        let pool = connect_file(&path, 1).await.expect("重新打开");
+        migrate(&pool).await.expect("迁移应当幂等");
+        pool.close().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

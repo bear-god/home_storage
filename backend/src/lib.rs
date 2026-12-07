@@ -3,21 +3,32 @@
 //! 模块划分对应决策票：
 //! - [`domain`]：上传意图 / 文件的状态机（#8）
 //! - [`cursor`]：时间线分页游标的编解码（#8、#10）
-//! - [`db`]：SQLite 连接与迁移（#8、#10）
+//! - [`db`] / [`store`]：SQLite 连接、迁移与读写（#8、#10）
+//! - [`sign`]：OSS V4、PostObject policy、CDN Type A（#2、#3、#18）
+//! - [`auth`] / [`api`]：登录、会话与 HTTP 层（#10、#12、#17）
 
+pub mod api;
+pub mod auth;
+pub mod clock;
 pub mod cursor;
 pub mod db;
 pub mod domain;
 pub mod sign;
+pub mod store;
 
 use axum::{routing::get, Json, Router};
 use serde_json::{json, Value};
 
+use api::AppState;
+
 /// 组装路由。
 ///
-/// 端点契约的唯一来源是 `utoipa` 生成的 OpenAPI（#10）；这里先只有健康检查。
-pub fn app() -> Router {
-    Router::new().route("/api/healthz", get(healthz))
+/// 端点契约的唯一来源是 `utoipa` 生成的 OpenAPI（#10）；目前尚未接入。
+pub fn app(state: AppState) -> Router {
+    Router::new()
+        .route("/api/healthz", get(healthz))
+        .merge(api::auth::routes())
+        .with_state(state)
 }
 
 /// 健康检查：**不查库**。
