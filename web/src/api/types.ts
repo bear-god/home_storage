@@ -1,0 +1,53 @@
+/**
+ * 接口形状。
+ *
+ * 决策票 #10 规定契约的唯一来源是 Rust 侧 `utoipa` 生成的 OpenAPI，再由
+ * `openapi-typescript` 生成这些类型。**目前还没接上**，所以这里是手写版本——
+ * 接上生成器后整个文件应当被替换，而不是长期并存。
+ */
+
+export interface Member {
+  id: string
+  username: string
+  is_admin: boolean
+}
+
+export interface FileItem {
+  id: string
+  original_name: string
+  content_type: string
+  size_bytes: number
+  width: number | null
+  height: number | null
+  duration_ms: number | null
+  taken_at: number | null
+  created_at: number
+  deleted_at: number | null
+  uploaded_by: { id: string; username: string }
+  url: string | null
+  thumb_url: string | null
+  thumb_1280_url: string | null
+  cover_url: string | null
+  expires_at: number | null
+}
+
+export interface FileListResponse {
+  items: FileItem[]
+  next_cursor: string | null
+}
+
+export interface Stats {
+  members: number
+  files: number
+  total_bytes: number
+  trashed_files: number
+  trashed_bytes: number
+}
+
+/** 服务端的统一错误形状：#10 规定 `{"error": {"code", "message"}}`。 */
+export interface ApiErrorPayload {
+  error?: {
+    code?: string
+    message?: string
+  }
+}

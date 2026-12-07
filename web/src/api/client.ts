@@ -1,0 +1,97 @@
+import type {
+  ApiErrorPayload,
+  FileItem,
+  FileListResponse,
+  Member,
+  Stats,
+} from './types'
+
+/** 生产环境指向 `https://hs-api.beargod.cool`；留空表示同源（本地由 Vite 代理）。 */
+export const API_BASE: string = import.meta.env.VITE_API_BASE ?? ''
+
+export class ApiError extends Error {
+  readonly status: number
+  readonly code: string
+
+  constructor(status: number, code: string, message: string) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+    this.code = code
+  }
+}
+
+/** 拼出完整 URL。抽成纯函数是为了能被单测覆盖。 */
+export function buildUrl(path: string): string {
+  return `${API_BASE}${path}`
+}
+
+/**
+ * 把服务端的错误响应翻译成 `ApiError`。
+ *
+ * 服务端一定会给 `{error:{code,message}}`；但网络中间层（网关、CDN）可能返回
+ * 一段 HTML，所以这里必须能优雅退化，而不是让 `res.json()` 抛一个没信息的错。
+ */
+export function parseApiError(status: number, payload: unknown): ApiError {
+  const candidate = payload as ApiErrorPayload | null
+  const code = candidate?.error?.code ?? 'unknown'
+  const message = candidate?.error?.message ?? `请求失败（HTTP ${status}）`
+  return new ApiError(status, code, message)
+}
+
+async function readJson(response: Response): Promise<unknown> {
+  const text = await response.text()
+  if (!text) return null
+  try {
+    return JSON.parse(text)
+  } catch {
+    return null
+  }
+}
+
+export async function apiFetch<T>(
+  path: string,
+  init: { method?: string; body?: unknown; signal?: AbortSignal } = {},
+): Promise<T> {
+  const response = await fetch(buildUrl(path), {
+    method: init.method ?? 'GET',
+    // cookie 是 host-only 的 HttpOnly 会话（#10），必须显式带凭证。
+    credentials: 'include',
+    headers:
+      init.body === undefined ? {} : { 'content-type': 'application/json' },
+    body: init.body === undefined ? undefined : JSON.stringify(init.body),
+    signal: init.signal,
+  })
+
+  if (!response.ok) {
+    throw parseApiError(response.status, await readJson(response))
+  }
+  if (response.status === 204) return undefined as T
+  return (await readJson(response)) as T
+}
+
+export function login(username: string, password: string): Promise<Member> {
+  return apiFetch<Member>('/api/auth/login', {
+    method: 'POST',
+    body: { username, password },
+  })
+}
+
+export async function logout(): Promise<void> {
+  await apiFetch<void>('/api/auth/logout', { method: 'POST' })
+}
+
+export function me(): Promise<Member> {
+  return apiFetch<Member>('/api/auth/me')
+}
+
+export function listFiles(cursor?: string | null): Promise<FileListResponse> {
+  const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''
+  return apiFetch<FileListResponse>(`/api/files${query}`)
+}
+
+export function stats(): Promise<Stats> {
+  return apiFetch<Stats>('/api/stats')
+}
+
+export type { FileItem, Member, Stats }

@@ -1,49 +1,30 @@
-import { useEffect, useState } from 'react'
-
-/**
- * 骨架阶段的唯一页面：向后端要一次健康检查，证明前后端能通。
- *
- * 它不是最终界面——时间线、上传、详情都在后面的执行票里（#21 / #22），
- * 视觉方向由 #7 的原型票决定。
- */
-
-const API_BASE = import.meta.env.VITE_API_BASE ?? ''
-
-type Status = 'checking' | 'ok' | 'error'
+import { useSession } from './auth/useSession'
+import HomePage from './pages/HomePage'
+import LoginPage from './pages/LoginPage'
 
 export default function App() {
-  const [status, setStatus] = useState<Status>('checking')
+  const session = useSession()
 
-  useEffect(() => {
-    let cancelled = false
+  if (session.loading) {
+    return (
+      <main className="flex min-h-screen items-center justify-center text-slate-500">
+        正在检查登录状态…
+      </main>
+    )
+  }
 
-    fetch(`${API_BASE}/api/healthz`, { credentials: 'include' })
-      .then((res) => (res.ok ? res.json() : Promise.reject(new Error(String(res.status)))))
-      .then(() => {
-        if (!cancelled) setStatus('ok')
-      })
-      .catch(() => {
-        if (!cancelled) setStatus('error')
-      })
+  if (session.error) {
+    return (
+      <main className="flex min-h-screen flex-col items-center justify-center gap-2 p-6 text-center">
+        <p className="font-medium text-slate-900">连不上服务器</p>
+        <p className="text-sm text-slate-500">{session.error}</p>
+      </main>
+    )
+  }
 
-    return () => {
-      cancelled = true
-    }
-  }, [])
+  if (!session.member) {
+    return <LoginPage onSignIn={session.signIn} />
+  }
 
-  return (
-    <main style={{ fontFamily: 'system-ui, sans-serif', padding: '2rem', lineHeight: 1.6 }}>
-      <h1>家庭文件服务</h1>
-      <p>骨架阶段：这里以后是照片墙。</p>
-      <p>
-        后端健康检查：<strong>{STATUS_LABEL[status]}</strong>
-      </p>
-    </main>
-  )
-}
-
-const STATUS_LABEL: Record<Status, string> = {
-  checking: '检查中…',
-  ok: '正常',
-  error: '连不上后端',
+  return <HomePage member={session.member} onSignOut={session.signOut} />
 }
