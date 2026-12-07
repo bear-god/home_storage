@@ -1,6 +1,7 @@
 //! HTTP 层。
 
 pub mod auth;
+pub mod files;
 pub mod uploads;
 
 use std::sync::Arc;

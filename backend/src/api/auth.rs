@@ -71,6 +71,18 @@ pub(crate) async fn require_session(
     Ok((session, member))
 }
 
+/// 要求管理员。非管理员返回 403（#12：前端隐藏按钮不等于权限，服务端必须校验）。
+pub(crate) async fn require_admin(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(store::SessionRow, store::Member), ApiError> {
+    let (session, member) = require_session(state, headers).await?;
+    if !member.is_admin {
+        return Err(ApiError::forbidden());
+    }
+    Ok((session, member))
+}
+
 pub async fn login(
     State(state): State<AppState>,
     headers: HeaderMap,

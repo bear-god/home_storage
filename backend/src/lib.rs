@@ -18,6 +18,7 @@ pub mod cursor;
 pub mod db;
 pub mod domain;
 pub mod ids;
+pub mod maintenance;
 pub mod media;
 pub mod objects;
 pub mod sign;
@@ -38,6 +39,7 @@ pub fn app(state: AppState) -> Router {
         .route("/api/healthz", get(healthz))
         .merge(api::auth::routes())
         .merge(api::uploads::routes())
+        .merge(api::files::routes())
         .with_state(state)
 }
 

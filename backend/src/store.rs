@@ -66,6 +66,16 @@ pub async fn count_members(pool: &SqlitePool) -> Result<i64, sqlx::Error> {
         .await
 }
 
+pub async fn member_username(
+    pool: &SqlitePool,
+    id: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar::<_, String>("SELECT username FROM members WHERE id = ?")
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+}
+
 pub async fn create_member(
     pool: &SqlitePool,
     id: &str,
@@ -169,6 +179,15 @@ pub struct FileRow {
     pub uploaded_by: String,
     pub created_at: i64,
     pub deleted_at: Option<i64>,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    pub duration_ms: Option<i64>,
+    pub taken_at: Option<i64>,
+}
+
+/// 排序键：拍摄时间优先，取不到退回上传时间（#8）。
+pub fn sort_ts(file: &FileRow) -> i64 {
+    file.taken_at.unwrap_or(file.created_at)
 }
 
 fn file_from_row(row: &SqliteRow) -> FileRow {
@@ -182,8 +201,16 @@ fn file_from_row(row: &SqliteRow) -> FileRow {
         uploaded_by: row.get("uploaded_by"),
         created_at: row.get("created_at"),
         deleted_at: row.get("deleted_at"),
+        width: row.get("width"),
+        height: row.get("height"),
+        duration_ms: row.get("duration_ms"),
+        taken_at: row.get("taken_at"),
     }
 }
+
+const FILE_COLUMNS: &str = "f.id, f.object_key, f.original_name, f.content_type, f.size_bytes, \
+                            f.status, f.uploaded_by, f.created_at, f.deleted_at, \
+                            f.width, f.height, f.duration_ms, f.taken_at";
 
 /// 新建上传意图的参数。用结构体而不是长参数列表，避免调用处把顺序写错。
 pub struct NewUpload<'a> {
@@ -215,16 +242,210 @@ pub async fn create_upload(pool: &SqlitePool, upload: NewUpload<'_>) -> Result<(
 }
 
 pub async fn find_file(pool: &SqlitePool, id: &str) -> Result<Option<FileRow>, sqlx::Error> {
-    let row = sqlx::query(
-        "SELECT id, object_key, original_name, content_type, size_bytes,
-                status, uploaded_by, created_at, deleted_at
-           FROM files WHERE id = ?",
-    )
-    .bind(id)
-    .fetch_optional(pool)
-    .await?;
+    let sql = format!("SELECT {FILE_COLUMNS} FROM files f WHERE f.id = ?");
+    let row = sqlx::query(&sql).bind(id).fetch_optional(pool).await?;
     Ok(row.as_ref().map(file_from_row))
 }
+
+// ---------------------------------------------------------------------------
+// 时间线 / 回收站
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct TimelineItem {
+    pub file: FileRow,
+    pub uploader: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ThumbRow {
+    pub variant: String,
+    pub object_key: String,
+    pub status: String,
+}
+
+/// 时间线：只扫可见行，按 `COALESCE(taken_at, created_at)` 倒序（#8）。
+///
+/// 游标是 `(sort_ts, id)` 行值比较——只带时间戳会在同一毫秒的多张照片上漏行。
+pub async fn timeline(
+    pool: &SqlitePool,
+    cursor: Option<(i64, String)>,
+    limit: i64,
+) -> Result<Vec<TimelineItem>, sqlx::Error> {
+    let mut sql = format!(
+        "SELECT {FILE_COLUMNS}, m.username AS uploader
+           FROM files f JOIN members m ON m.id = f.uploaded_by
+          WHERE f.status = 'active' AND f.deleted_at IS NULL"
+    );
+    if cursor.is_some() {
+        sql.push_str(" AND (COALESCE(f.taken_at, f.created_at), f.id) < (?, ?)");
+    }
+    sql.push_str(" ORDER BY COALESCE(f.taken_at, f.created_at) DESC, f.id DESC LIMIT ?");
+
+    let mut query = sqlx::query(&sql);
+    if let Some((sort_ts, id)) = &cursor {
+        query = query.bind(*sort_ts).bind(id);
+    }
+    let rows = query.bind(limit).fetch_all(pool).await?;
+    Ok(rows
+        .iter()
+        .map(|row| TimelineItem {
+            file: file_from_row(row),
+            uploader: row.get("uploader"),
+        })
+        .collect())
+}
+
+/// 回收站：同样只扫 `active` 行，但要求已经软删。
+///
+/// 回收站不提供游标：家庭量级下它的条目远少于时间线，按删除时间倒序取前 N 条足够。
+pub async fn trash(
+    pool: &SqlitePool,
+    limit: i64,
+) -> Result<Vec<TimelineItem>, sqlx::Error> {
+    let sql = format!(
+        "SELECT {FILE_COLUMNS}, m.username AS uploader
+           FROM files f JOIN members m ON m.id = f.uploaded_by
+          WHERE f.status = 'active' AND f.deleted_at IS NOT NULL
+          ORDER BY f.deleted_at DESC, f.id DESC LIMIT ?"
+    );
+    let rows = sqlx::query(&sql).bind(limit).fetch_all(pool).await?;
+    Ok(rows
+        .iter()
+        .map(|row| TimelineItem {
+            file: file_from_row(row),
+            uploader: row.get("uploader"),
+        })
+        .collect())
+}
+
+pub async fn soft_delete(pool: &SqlitePool, id: &str, now_ms: i64) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query(
+        "UPDATE files SET deleted_at = ?
+          WHERE id = ? AND status = 'active' AND deleted_at IS NULL",
+    )
+    .bind(now_ms)
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+pub async fn restore_file(pool: &SqlitePool, id: &str) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query("UPDATE files SET deleted_at = NULL WHERE id = ? AND deleted_at IS NOT NULL")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+/// 物理删除一行。缩略图行由外键 `ON DELETE CASCADE` 带走。
+pub async fn delete_file_row(pool: &SqlitePool, id: &str) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query("DELETE FROM files WHERE id = ?")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+pub async fn thumbs_for(
+    pool: &SqlitePool,
+    file_ids: &[String],
+) -> Result<std::collections::HashMap<String, Vec<ThumbRow>>, sqlx::Error> {
+    let mut map: std::collections::HashMap<String, Vec<ThumbRow>> = Default::default();
+    if file_ids.is_empty() {
+        return Ok(map);
+    }
+
+    let placeholders = vec!["?"; file_ids.len()].join(",");
+    let sql = format!(
+        "SELECT file_id, variant, object_key, status
+           FROM thumbs WHERE file_id IN ({placeholders})"
+    );
+    let mut query = sqlx::query(&sql);
+    for id in file_ids {
+        query = query.bind(id);
+    }
+    for row in query.fetch_all(pool).await? {
+        let entry = map.entry(row.get::<String, _>("file_id")).or_default();
+        entry.push(ThumbRow {
+            variant: row.get("variant"),
+            object_key: row.get("object_key"),
+            status: row.get("status"),
+        });
+    }
+    Ok(map)
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Stats {
+    pub members: i64,
+    pub files: i64,
+    pub total_bytes: i64,
+    pub trashed_files: i64,
+    pub trashed_bytes: i64,
+}
+
+pub async fn stats(pool: &SqlitePool) -> Result<Stats, sqlx::Error> {
+    let members = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM members")
+        .fetch_one(pool)
+        .await?;
+    let (files, total_bytes) = sqlx::query_as::<_, (i64, i64)>(
+        "SELECT COUNT(*), COALESCE(SUM(size_bytes), 0) FROM files
+          WHERE status = 'active' AND deleted_at IS NULL",
+    )
+    .fetch_one(pool)
+    .await?;
+    let (trashed_files, trashed_bytes) = sqlx::query_as::<_, (i64, i64)>(
+        "SELECT COUNT(*), COALESCE(SUM(size_bytes), 0) FROM files
+          WHERE status = 'active' AND deleted_at IS NOT NULL",
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok(Stats {
+        members,
+        files,
+        total_bytes,
+        trashed_files,
+        trashed_bytes,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// 清理任务用的查询
+// ---------------------------------------------------------------------------
+
+/// 超过时限仍未 `active` 的 intent（#11 路径 A）。
+pub async fn stale_uploads(pool: &SqlitePool, cutoff_ms: i64) -> Result<Vec<FileRow>, sqlx::Error> {
+    let sql = format!(
+        "SELECT {FILE_COLUMNS} FROM files f
+          WHERE f.status IN ('pending', 'completed') AND f.created_at < ?"
+    );
+    let rows = sqlx::query(&sql).bind(cutoff_ms).fetch_all(pool).await?;
+    Ok(rows.iter().map(file_from_row).collect())
+}
+
+/// 软删到期、该物理删除的记录（#11 路径 F）。
+pub async fn deleted_before(pool: &SqlitePool, cutoff_ms: i64) -> Result<Vec<FileRow>, sqlx::Error> {
+    let sql = format!(
+        "SELECT {FILE_COLUMNS} FROM files f
+          WHERE f.deleted_at IS NOT NULL AND f.deleted_at <= ?"
+    );
+    let rows = sqlx::query(&sql).bind(cutoff_ms).fetch_all(pool).await?;
+    Ok(rows.iter().map(file_from_row).collect())
+}
+
+/// 所有 `active` 记录，用于对账。
+pub async fn active_files(pool: &SqlitePool) -> Result<Vec<FileRow>, sqlx::Error> {
+    let sql = format!("SELECT {FILE_COLUMNS} FROM files f WHERE f.status = 'active'");
+    let rows = sqlx::query(&sql).fetch_all(pool).await?;
+    Ok(rows.iter().map(file_from_row).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db;
 
 /// 展示用的元数据。全部来自客户端，不可信，只影响排版（#8）。
 #[derive(Debug, Clone, Copy, Default)]
