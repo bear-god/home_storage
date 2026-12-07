@@ -1,14 +1,121 @@
 # home_storage
 
-家庭共享服务：家庭成员把照片、视频等文件集中到一处，互相共享。
+家庭共享文件服务：家庭成员把照片与视频集中到一处，互相共享。
 
-**状态：开发中，尚无可用代码。**
+后端只签票据、记元数据、做复核；**文件字节从不经过它**——上传由浏览器直传对象存储，下发走 CDN。这是为了让它能跑在一台带宽很低的机器上。
+
+**状态：V1 开发中。** 后端 API 与前端上传链路已实现且有测试；**时间线界面尚未开始**（等设计输入）。详见下方「现在能做什么」。
+
+## 现在能做什么
+
+| 能力 | 实现 | 验证程度 |
+|---|---|---|
+| 登录、会话、成员管理、改密 | ✅ | 164 个后端测试 |
+| 上传票据（直传 policy / 分片 STS） | ✅ | 用内存对象存储测过 |
+| 完成复核（`HeadObject` + magic bytes） | ✅ | 同上 |
+| 时间线查询、软删除、回收站、彻底删除、统计 | ✅ | 同上 |
+| 清理任务（过期、物理删除、对账） | ✅ | 同上 |
+| 数据库备份到对象存储 | ✅ | 用内存对象存储测过 |
+| 前端登录 + 上传队列（直传、分片、续传、缩略图、视频封面） | ✅ | 23 个前端测试 + 构建 |
+| **时间线界面** | ❌ | — |
+| **真实 OSS 连通** | 代码已写 | **未连真桶验证** |
+| **浏览器实机** | 代码已写 | **未在浏览器里跑过** |
+| **部署** | 产物齐全 | **未在真机跑过** |
+
+这张表是刻意保守的：类型检查通过、单测通过，不等于那条链路真的能用。
+
+## 架构要点
+
+```
+浏览器 ──(直传, PostObject/分片)──▶ OSS 私有桶 ──▶ CDN/ESA ──▶ 浏览器
+   │                                   ▲
+   └──(JSON)──▶ Rust 后端 ──(签票据、复核元数据)──┘
+```
+
+- **上传**：≤100 MiB 走 PostObject（policy 硬绑 key、大小、content-type）；更大的走 STS 临时凭证 + 分片，续传状态放浏览器 IndexedDB。
+- **下发**：后端签发 CDN 的 Type A 鉴权 URL，有效期 12 小时；文件只对登录成员可见。
+- **信任边界**：客户端最多把自己的上传意图标成「已完成」；`active` 只能由服务端 `HeadObject` 复核后写入。
 
 ## 技术栈
 
-- 服务端：Rust
-- Web 端：React + TypeScript + Tailwind CSS + shadcn/ui
-- 桌面端：Rust + gpui-kit
+- 服务端：Rust（axum + sqlx + SQLite）
+- Web 端：React + TypeScript + Tailwind CSS v4 + Vite
+- 桌面端：Rust + gpui-kit（尚未开始）
+- 基础设施：阿里云 ECS + OSS + ESA/CDN
+
+## 快速开始
+
+需要 Rust stable（版本由 `rust-toolchain.toml` 固定）与 Node 22+。
+
+```bash
+# 1. 起后端（这 6 个变量必填，缺了会明确报错退出）
+export HS_OSS_BUCKET=dev-bucket
+export HS_OSS_ENDPOINT=https://dev-bucket.oss-cn-chengdu.aliyuncs.com
+export HS_OSS_REGION=cn-chengdu
+export HS_OSS_ACCESS_KEY_ID=LTAIEXAMPLE
+export HS_OSS_ACCESS_KEY_SECRET=example
+export HS_CDN_AUTH_KEY=example
+cargo run
+
+# 2. 建第一个管理员（密码从 stdin 读）
+cargo run -- admin create --username me --password-stdin
+
+# 3. 起前端（另开一个终端）
+cd web
+npm install
+npm run dev
+```
+
+本地开发不需要真凭据就能**启动**：上面填哨兵值即可。真正的上传会失败在 OSS 侧——要打通上传，得配一个真桶。
+
+更多细节见 [本地开发](docs/dev/local-setup.md)。
+
+## 测试
+
+```bash
+cargo test          # 后端
+cd web && npm test  # 前端
+```
+
+连真桶的用例是 `#[ignore]` 的，需要显式开启：
+
+```bash
+HS_TEST_OSS=1 cargo test -- --ignored
+```
+
+它只做无害操作（HEAD/DELETE 一个不存在的 key、列一个前缀），不会动桶里的数据。
+
+## 部署
+
+见 [部署与运维 Runbook](docs/ops/runbook.md)。镜像可用 `docker build -t home-storage .` 构建；CI 每次推送都会验证镜像能建出来。
+
+## 目录结构
+
+```
+backend/            Rust 服务
+  migrations/       SQLite 迁移
+  src/
+    api/            HTTP 端点
+    auth/           密码、会话、限流、cookie
+    sign/           OSS V4、PostObject policy、CDN Type A
+    objects/        对象存储接口与实现
+    domain.rs       上传状态机
+web/                React 前端
+deploy/             Caddyfile 与环境变量模板
+docs/
+  adr/              架构决策记录
+  ops/runbook.md    部署与运维
+  dev/              本地开发
+scripts/            运维脚本
+```
+
+## 文档
+
+- [术语表](GLOSSARY.md)
+- 架构决策：[0001 浏览器直传](docs/adr/0001-浏览器直传-oss.md)、[0002 读路径走 CDN 鉴权 URL](docs/adr/0002-读路径走-cdn-鉴权-url.md)、[0003 登录态用 HttpOnly Cookie](docs/adr/0003-登录态用-httpOnly-cookie.md)、[0005 媒体读链路改由 ESA 边缘函数](docs/adr/0005-媒体读链路改由-esa-边缘函数实现.md)
+- [部署与运维](docs/ops/runbook.md)
+- [本地开发](docs/dev/local-setup.md)
+- 路线图与决策票：GitHub Issues 里的「家庭文件服务 V1 路线图」
 
 ## 许可证
 
