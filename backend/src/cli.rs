@@ -225,7 +225,10 @@ mod tests {
 
     #[test]
     fn requires_password_stdin() {
-        let args: Vec<String> = ["--username", "mom"].iter().map(|s| s.to_string()).collect();
+        let args: Vec<String> = ["--username", "mom"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         assert!(parse_create_args(&args).is_err());
     }
 
