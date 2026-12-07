@@ -22,10 +22,7 @@ const MAX_LIMIT: i64 = 200;
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/files", get(list_files))
-        .route(
-            "/api/files/{id}",
-            get(file_detail).delete(delete_file),
-        )
+        .route("/api/files/{id}", get(file_detail).delete(delete_file))
         .route("/api/files/batch-delete", post(batch_delete))
         .route("/api/files/{id}/restore", post(restore_file))
         .route("/api/files/{id}/purge", post(purge_file))
@@ -62,12 +59,7 @@ fn thumb_key(thumbs: &[ThumbRow], variant: &str) -> Option<&str> {
         .map(|thumb| thumb.object_key.as_str())
 }
 
-fn item_json(
-    state: &AppState,
-    item: &TimelineItem,
-    thumbs: &[ThumbRow],
-    now_ms: i64,
-) -> Value {
+fn item_json(state: &AppState, item: &TimelineItem, thumbs: &[ThumbRow], now_ms: i64) -> Value {
     let file = &item.file;
     let (url, thumb_url, thumb_1280_url, cover_url, expires_at) = {
         let primary = signed_url(state, &file.object_key, now_ms);
@@ -131,10 +123,7 @@ pub async fn list_files(
 ) -> Result<Json<Value>, ApiError> {
     require_session(&state, &headers).await?;
 
-    let limit = params
-        .limit
-        .unwrap_or(DEFAULT_LIMIT)
-        .clamp(1, MAX_LIMIT);
+    let limit = params.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
     let now = clock::now_ms();
     let trashed = params.deleted.unwrap_or(0) != 0;
 
@@ -152,9 +141,8 @@ pub async fn list_files(
         };
         let rows = store::timeline(&state.db, cursor, limit).await?;
         let next = if rows.len() as i64 == limit {
-            rows.last().map(|item| {
-                Cursor::new(store::sort_ts(&item.file), item.file.id.clone()).encode()
-            })
+            rows.last()
+                .map(|item| Cursor::new(store::sort_ts(&item.file), item.file.id.clone()).encode())
         } else {
             None
         };
@@ -345,7 +333,10 @@ mod tests {
             .header("cookie", format!("hs_session={}", ctx.token))
             .body(Body::empty())
             .unwrap();
-        let response = crate::app(ctx.state.clone()).oneshot(request).await.unwrap();
+        let response = crate::app(ctx.state.clone())
+            .oneshot(request)
+            .await
+            .unwrap();
         let status = response.status();
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
         let value = if bytes.is_empty() {
@@ -364,7 +355,10 @@ mod tests {
             .header("cookie", format!("hs_session={}", ctx.token))
             .body(Body::from(body.to_string()))
             .unwrap();
-        let response = crate::app(ctx.state.clone()).oneshot(request).await.unwrap();
+        let response = crate::app(ctx.state.clone())
+            .oneshot(request)
+            .await
+            .unwrap();
         let status = response.status();
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
         let value = if bytes.is_empty() {
@@ -486,7 +480,10 @@ mod tests {
         let (status, _) = post(&ctx, "/api/files/f1/purge", json!({})).await;
         assert_eq!(status, StatusCode::NO_CONTENT);
         assert!(!ctx.store.contains("originals/2026/12/f1"));
-        assert!(store::find_file(&ctx.state.db, "f1").await.unwrap().is_none());
+        assert!(store::find_file(&ctx.state.db, "f1")
+            .await
+            .unwrap()
+            .is_none());
     }
 
     #[tokio::test]
@@ -494,7 +491,9 @@ mod tests {
         let ctx = setup().await;
         insert_file(&ctx, "f1", 1_000, None).await;
         insert_file(&ctx, "f2", 2_000, None).await;
-        store::soft_delete(&ctx.state.db, "f2", 3_000).await.unwrap();
+        store::soft_delete(&ctx.state.db, "f2", 3_000)
+            .await
+            .unwrap();
 
         let (status, body) = get(&ctx, "/api/stats").await;
         assert_eq!(status, StatusCode::OK);

@@ -66,10 +66,7 @@ pub async fn count_members(pool: &SqlitePool) -> Result<i64, sqlx::Error> {
         .await
 }
 
-pub async fn member_username(
-    pool: &SqlitePool,
-    id: &str,
-) -> Result<Option<String>, sqlx::Error> {
+pub async fn member_username(pool: &SqlitePool, id: &str) -> Result<Option<String>, sqlx::Error> {
     sqlx::query_scalar::<_, String>("SELECT username FROM members WHERE id = ?")
         .bind(id)
         .fetch_optional(pool)
@@ -299,10 +296,7 @@ pub async fn timeline(
 /// 回收站：同样只扫 `active` 行，但要求已经软删。
 ///
 /// 回收站不提供游标：家庭量级下它的条目远少于时间线，按删除时间倒序取前 N 条足够。
-pub async fn trash(
-    pool: &SqlitePool,
-    limit: i64,
-) -> Result<Vec<TimelineItem>, sqlx::Error> {
+pub async fn trash(pool: &SqlitePool, limit: i64) -> Result<Vec<TimelineItem>, sqlx::Error> {
     let sql = format!(
         "SELECT {FILE_COLUMNS}, m.username AS uploader
            FROM files f JOIN members m ON m.id = f.uploaded_by
@@ -332,10 +326,11 @@ pub async fn soft_delete(pool: &SqlitePool, id: &str, now_ms: i64) -> Result<boo
 }
 
 pub async fn restore_file(pool: &SqlitePool, id: &str) -> Result<bool, sqlx::Error> {
-    let result = sqlx::query("UPDATE files SET deleted_at = NULL WHERE id = ? AND deleted_at IS NOT NULL")
-        .bind(id)
-        .execute(pool)
-        .await?;
+    let result =
+        sqlx::query("UPDATE files SET deleted_at = NULL WHERE id = ? AND deleted_at IS NOT NULL")
+            .bind(id)
+            .execute(pool)
+            .await?;
     Ok(result.rows_affected() > 0)
 }
 
@@ -426,7 +421,10 @@ pub async fn stale_uploads(pool: &SqlitePool, cutoff_ms: i64) -> Result<Vec<File
 }
 
 /// 软删到期、该物理删除的记录（#11 路径 F）。
-pub async fn deleted_before(pool: &SqlitePool, cutoff_ms: i64) -> Result<Vec<FileRow>, sqlx::Error> {
+pub async fn deleted_before(
+    pool: &SqlitePool,
+    cutoff_ms: i64,
+) -> Result<Vec<FileRow>, sqlx::Error> {
     let sql = format!(
         "SELECT {FILE_COLUMNS} FROM files f
           WHERE f.deleted_at IS NOT NULL AND f.deleted_at <= ?"
@@ -441,11 +439,6 @@ pub async fn active_files(pool: &SqlitePool) -> Result<Vec<FileRow>, sqlx::Error
     let rows = sqlx::query(&sql).fetch_all(pool).await?;
     Ok(rows.iter().map(file_from_row).collect())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::db;
 
 /// 展示用的元数据。全部来自客户端，不可信，只影响排版（#8）。
 #[derive(Debug, Clone, Copy, Default)]

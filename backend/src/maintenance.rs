@@ -185,12 +185,21 @@ mod tests {
             .await
             .unwrap();
         store.put(ObjectMeta::new("originals/2026/12/f1", 10));
-        store::upsert_thumb(&pool, "f1", "320", "thumbs/2026/12/f1/320.webp", "webp", "present")
-            .await
-            .unwrap();
+        store::upsert_thumb(
+            &pool,
+            "f1",
+            "320",
+            "thumbs/2026/12/f1/320.webp",
+            "webp",
+            "present",
+        )
+        .await
+        .unwrap();
         store.put(ObjectMeta::new("thumbs/2026/12/f1/320.webp", 3));
 
-        let handled = purge_deleted(&pool, &store, RETENTION_MS + 1).await.unwrap();
+        let handled = purge_deleted(&pool, &store, RETENTION_MS + 1)
+            .await
+            .unwrap();
         assert_eq!(handled, 1);
         assert!(store.is_empty(), "对象与缩略图都应被删掉");
         assert!(store::find_file(&pool, "f1").await.unwrap().is_none());
@@ -206,7 +215,9 @@ mod tests {
             .await
             .unwrap();
 
-        let handled = purge_deleted(&pool, &store, RETENTION_MS - 1).await.unwrap();
+        let handled = purge_deleted(&pool, &store, RETENTION_MS - 1)
+            .await
+            .unwrap();
         assert_eq!(handled, 0);
         assert!(store::find_file(&pool, "f1").await.unwrap().is_some());
     }
