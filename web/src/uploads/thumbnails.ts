@@ -117,10 +117,6 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
   ])
 }
 
-interface FrameCallbackVideo extends HTMLVideoElement {
-  requestVideoFrameCallback?: (callback: () => void) => number
-}
-
 function waitForMetadata(video: HTMLVideoElement): Promise<number> {
   return new Promise((resolve, reject) => {
     const onLoaded = () => {
@@ -146,7 +142,7 @@ function waitForMetadata(video: HTMLVideoElement): Promise<number> {
  * `requestVideoFrameCallback` 存在时优先用它：Safari 会在帧上屏**之前**触发
  * `seeked`，只监听 `seeked` 可能画到上一帧。
  */
-function waitForFrame(video: FrameCallbackVideo): Promise<void> {
+function waitForFrame(video: HTMLVideoElement): Promise<void> {
   return new Promise((resolve, reject) => {
     const onSeeked = () => {
       cleanup()
@@ -181,7 +177,7 @@ export async function makeVideoCover(file: File): Promise<Thumb | null> {
   if (typeof document === 'undefined') return null
 
   const url = URL.createObjectURL(file)
-  const video = document.createElement('video') as FrameCallbackVideo
+  const video = document.createElement('video')
   video.src = url
   video.muted = true
   video.playsInline = true
