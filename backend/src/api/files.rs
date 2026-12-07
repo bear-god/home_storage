@@ -389,8 +389,10 @@ mod tests {
     #[tokio::test]
     async fn timeline_orders_by_taken_at_then_created_at() {
         let ctx = setup().await;
-        insert_file(&ctx, "a", 1_000, None).await;
-        insert_file(&ctx, "b", 2_000, Some(500)).await; // 拍摄时间更早
+        // 后上传、但拍摄更早：应当排在后面。
+        insert_file(&ctx, "uploaded-later-shot-earlier", 2_000, Some(500)).await;
+        // 先上传、但拍摄更晚：应当排在前面。
+        insert_file(&ctx, "uploaded-earlier-shot-later", 1_000, Some(1_500)).await;
 
         let (_, body) = get(&ctx, "/api/files").await;
         let ids: Vec<&str> = body["items"]
@@ -399,7 +401,11 @@ mod tests {
             .iter()
             .map(|item| item["id"].as_str().unwrap())
             .collect();
-        assert_eq!(ids, ["b", "a"], "应按 COALESCE(taken_at, created_at) 倒序");
+        assert_eq!(
+            ids,
+            ["uploaded-earlier-shot-later", "uploaded-later-shot-earlier"],
+            "排序应当以 taken_at 为准，而不是 created_at"
+        );
     }
 
     #[tokio::test]
