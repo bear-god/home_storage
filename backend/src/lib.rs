@@ -8,6 +8,7 @@
 pub mod cursor;
 pub mod db;
 pub mod domain;
+pub mod sign;
 
 use axum::{routing::get, Json, Router};
 use serde_json::{json, Value};
