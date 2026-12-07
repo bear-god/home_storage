@@ -3,10 +3,36 @@
 //! 参数取 OWASP 现行推荐（#12）：`argon2id`，`m=19456 KiB`（19 MiB）、`t=2`、`p=1`。
 //! 19 MiB 对一台小 ECS 是合适的——再高会让并发登录把内存吃光，再低则削弱抗暴力能力。
 
-use argon2::password_hash::{
-    rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString,
-};
+use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use argon2::{Algorithm, Argon2, Params, Version};
+
+/// 密码模块自己的错误类型。
+///
+/// 不直接用 `password_hash::Error` 当返回值，是因为熵源失败也要能表达。
+#[derive(Debug)]
+pub enum PasswordError {
+    /// 取不到随机盐。
+    RandomSource,
+    /// 哈希本身失败（参数、编码等）。
+    Hash(argon2::password_hash::Error),
+}
+
+impl std::fmt::Display for PasswordError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PasswordError::RandomSource => f.write_str("无法从操作系统获取随机数"),
+            PasswordError::Hash(error) => write!(f, "密码哈希失败：{error}"),
+        }
+    }
+}
+
+impl std::error::Error for PasswordError {}
+
+impl From<argon2::password_hash::Error> for PasswordError {
+    fn from(error: argon2::password_hash::Error) -> Self {
+        PasswordError::Hash(error)
+    }
+}
 
 /// 内存成本，单位 KiB。
 pub const MEMORY_KIB: u32 = 19_456;
@@ -22,8 +48,14 @@ fn hasher() -> Argon2<'static> {
 }
 
 /// 生成哈希。每次调用都会用新的随机盐，所以同一个密码每次结果都不同。
-pub fn hash_password(password: &str) -> Result<String, argon2::password_hash::Error> {
-    let salt = SaltString::generate(&mut OsRng);
+///
+/// 盐自己用 `getrandom` 取，而不是走 `SaltString::generate(&mut OsRng)`：
+/// 后者的 `OsRng` 来自 `password_hash::rand_core` 的 re-export，
+/// 是否可用取决于 argon2 的 feature 组合，且会引入第二个熵源版本。
+pub fn hash_password(password: &str) -> Result<String, PasswordError> {
+    let mut bytes = [0u8; 16];
+    getrandom::getrandom(&mut bytes).map_err(|_| PasswordError::RandomSource)?;
+    let salt = SaltString::encode_b64(&bytes)?;
     Ok(hasher()
         .hash_password(password.as_bytes(), &salt)?
         .to_string())

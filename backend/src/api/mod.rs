@@ -61,7 +61,8 @@ impl ApiError {
             "rate_limited",
             format!(
                 "尝试过于频繁，请 {} 秒后再试",
-                retry_after_ms.div_ceil(1000)
+                // `i64::div_ceil` 在稳定版里还没 stabilized（只有无符号整型有），手写向上取整。
+                retry_after_ms.saturating_add(999) / 1000
             ),
         )
     }
