@@ -7,7 +7,7 @@ import {
 import { saveCheckpoint } from './checkpoint'
 import type { Checkpoint } from './checkpoint'
 import { guessContentType, isAllowedSize, isAllowedType } from './plan'
-import { makeThumbnails } from './thumbnails'
+import { makeThumbnails, makeVideoCover } from './thumbnails'
 import type { Thumb } from './thumbnails'
 import { uploadMultipart, uploadSingle } from './uploader'
 import type { UploadHandle } from './uploader'
@@ -108,7 +108,14 @@ export function useUploadQueue(onCompleted?: () => void): UploadQueue {
         }
 
         // 缩略图与主上传并行准备；失败不阻断。
-        const thumbs = await makeThumbnails(item.file).catch(() => [])
+        // 图片出两档缩略图，视频只抽一帧封面（#4）。
+        const thumbs: Thumb[] = []
+        if (item.file.type.startsWith('image/')) {
+          thumbs.push(...(await makeThumbnails(item.file).catch(() => [])))
+        } else if (item.file.type.startsWith('video/')) {
+          const cover = await makeVideoCover(item.file).catch(() => null)
+          if (cover) thumbs.push(cover)
+        }
 
         const ticket = await createUpload({
           filename: item.file.name,
