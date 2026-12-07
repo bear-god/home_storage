@@ -86,7 +86,12 @@ pub trait ObjectStore: Send + Sync {
     ///
     /// 目前唯一的用途是数据库备份（#23）。用户文件的上传不走这里——那是浏览器直传（#2），
     /// 服务端连字节都不该看。
-    async fn put(&self, key: &str, body: Vec<u8>, content_type: &str) -> Result<(), StoreError>;
+    async fn write_object(
+        &self,
+        key: &str,
+        body: Vec<u8>,
+        content_type: &str,
+    ) -> Result<(), StoreError>;
 }
 
 #[cfg(test)]

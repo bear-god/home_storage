@@ -279,7 +279,12 @@ impl ObjectStore for OssStore {
         Ok(Some(out))
     }
 
-    async fn put(&self, key: &str, body: Vec<u8>, content_type: &str) -> Result<(), StoreError> {
+    async fn write_object(
+        &self,
+        key: &str,
+        body: Vec<u8>,
+        content_type: &str,
+    ) -> Result<(), StoreError> {
         // content-type 必须在签名里（`send` 会把它加进 signed headers），
         // 否则 OSS 侧的规范化请求与我们的不同，直接 403。
         let response = self

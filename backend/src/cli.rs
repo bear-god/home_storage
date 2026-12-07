@@ -99,7 +99,9 @@ pub async fn backup_database(
 
     let bytes = std::fs::read(&snapshot)?;
     let key = format!("backups/db/{name}");
-    let uploaded = store.put(&key, bytes, "application/vnd.sqlite3").await;
+    let uploaded = store
+        .write_object(&key, bytes, "application/vnd.sqlite3")
+        .await;
 
     // 无论上传成败都清掉本地快照，避免把数据盘塞满。
     let _ = std::fs::remove_file(&snapshot);

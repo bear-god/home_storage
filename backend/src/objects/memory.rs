@@ -104,7 +104,12 @@ impl ObjectStore for MemoryObjectStore {
         Ok(Some(canned_prefix(meta.content_type.as_deref(), max_bytes)))
     }
 
-    async fn put(&self, key: &str, body: Vec<u8>, content_type: &str) -> Result<(), StoreError> {
+    async fn write_object(
+        &self,
+        key: &str,
+        body: Vec<u8>,
+        content_type: &str,
+    ) -> Result<(), StoreError> {
         let meta = ObjectMeta {
             key: key.to_owned(),
             size: body.len() as i64,
@@ -206,7 +211,7 @@ mod tests {
     async fn put_stores_real_contents() {
         let store = MemoryObjectStore::new();
         store
-            .put(
+            .write_object(
                 "backups/db/x.sqlite",
                 vec![1, 2, 3, 4],
                 "application/vnd.sqlite3",

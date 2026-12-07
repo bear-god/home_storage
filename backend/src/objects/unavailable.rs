@@ -39,7 +39,12 @@ impl ObjectStore for UnavailableStore {
         Err(unavailable())
     }
 
-    async fn put(&self, _key: &str, _body: Vec<u8>, _content_type: &str) -> Result<(), StoreError> {
+    async fn write_object(
+        &self,
+        _key: &str,
+        _body: Vec<u8>,
+        _content_type: &str,
+    ) -> Result<(), StoreError> {
         Err(unavailable())
     }
 }
