@@ -97,7 +97,8 @@ pub async fn backup_database(
         .execute(pool)
         .await?;
 
-    let bytes = std::fs::read(&snapshot)?;
+    let bytes = std::fs::read(&snapshot)
+        .map_err(|error| format!("读取快照失败（{error}）：VACUUM INTO 可能没有写出文件"))?;
     let key = format!("backups/db/{name}");
     let uploaded = store
         .write_object(&key, bytes, "application/vnd.sqlite3")
@@ -330,9 +331,17 @@ mod tests {
     async fn backup_writes_a_snapshot_into_the_store() {
         use crate::objects::memory::MemoryObjectStore;
 
-        let pool = pool().await;
+        // 用**文件库**而不是内存库：生产就是文件的，而且 `VACUUM INTO`
+        // 在内存库上不会落出可读取的文件。
+        let root = std::env::temp_dir().join(format!("hs-backup-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let pool = db::connect_file(&root.join("home_storage.db"), 1)
+            .await
+            .expect("打开文件库");
+        db::migrate(&pool).await.expect("跑迁移");
+
         let store = MemoryObjectStore::new();
-        let work_dir = std::env::temp_dir().join(format!("hs-backup-{}", std::process::id()));
+        let work_dir = root.join("snapshots");
 
         let key = backup_database(&pool, &store, 1_767_225_600_000, &work_dir)
             .await
@@ -348,6 +357,7 @@ mod tests {
         // 本地快照必须被清掉
         assert!(!work_dir.join("db-20261207.sqlite").exists());
 
-        let _ = std::fs::remove_dir_all(&work_dir);
+        pool.close().await;
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
