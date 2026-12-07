@@ -185,28 +185,30 @@ fn file_from_row(row: &SqliteRow) -> FileRow {
     }
 }
 
-pub async fn create_upload(
-    pool: &SqlitePool,
-    id: &str,
-    object_key: &str,
-    original_name: &str,
-    content_type: &str,
-    size_bytes: i64,
-    uploaded_by: &str,
-    now_ms: i64,
-) -> Result<(), sqlx::Error> {
+/// 新建上传意图的参数。用结构体而不是长参数列表，避免调用处把顺序写错。
+pub struct NewUpload<'a> {
+    pub id: &'a str,
+    pub object_key: &'a str,
+    pub original_name: &'a str,
+    pub content_type: &'a str,
+    pub size_bytes: i64,
+    pub uploaded_by: &'a str,
+    pub now_ms: i64,
+}
+
+pub async fn create_upload(pool: &SqlitePool, upload: NewUpload<'_>) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO files (id, object_key, original_name, content_type, size_bytes,
                             status, uploaded_by, created_at)
          VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)",
     )
-    .bind(id)
-    .bind(object_key)
-    .bind(original_name)
-    .bind(content_type)
-    .bind(size_bytes)
-    .bind(uploaded_by)
-    .bind(now_ms)
+    .bind(upload.id)
+    .bind(upload.object_key)
+    .bind(upload.original_name)
+    .bind(upload.content_type)
+    .bind(upload.size_bytes)
+    .bind(upload.uploaded_by)
+    .bind(upload.now_ms)
     .execute(pool)
     .await?;
     Ok(())

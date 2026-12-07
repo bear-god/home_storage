@@ -119,13 +119,15 @@ pub async fn create_upload(
 
     store::create_upload(
         &state.db,
-        &id,
-        &object_key,
-        body.filename.trim(),
-        &body.content_type,
-        body.size,
-        &member.id,
-        now,
+        store::NewUpload {
+            id: &id,
+            object_key: &object_key,
+            original_name: body.filename.trim(),
+            content_type: &body.content_type,
+            size_bytes: body.size,
+            uploaded_by: &member.id,
+            now_ms: now,
+        },
     )
     .await?;
 
