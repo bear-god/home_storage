@@ -50,8 +50,14 @@ impl OssStore {
     }
 
     fn canonical_uri(&self, key: &str) -> String {
-        // `encode_uri_path` 会补上前导 `/`，所以这里拼接后就形如 `/bucket/obj`。
-        format!("/{}{}", self.bucket, encode_uri_path(key))
+        // 注意 `encode_uri_path` 只做百分号编码，**不会**补前导斜杠
+        // （补斜杠的是 `sign::cdn::encode_path`，那是另一条链路）。
+        let trimmed = key.trim_start_matches('/');
+        if trimmed.is_empty() {
+            format!("/{}/", self.bucket)
+        } else {
+            format!("/{}/{}", self.bucket, encode_uri_path(trimmed))
+        }
     }
 
     fn signed_query(query: &[(&str, &str)]) -> String {
