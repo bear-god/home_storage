@@ -115,6 +115,7 @@ scripts/            运维脚本
 - 架构决策：[0001 浏览器直传](docs/adr/0001-浏览器直传-oss.md)、[0002 读路径走 CDN 鉴权 URL](docs/adr/0002-读路径走-cdn-鉴权-url.md)、[0003 登录态用 HttpOnly Cookie](docs/adr/0003-登录态用-httpOnly-cookie.md)、[0005 媒体读链路改由 ESA 边缘函数](docs/adr/0005-媒体读链路改由-esa-边缘函数实现.md)
 - [部署与运维](docs/ops/runbook.md)
 - [本地开发](docs/dev/local-setup.md)
+- [验收交接（Linux 接手清单）](docs/handoff/2026-12-15-验收交接.md)
 - 路线图与决策票：GitHub Issues 里的「家庭文件服务 V1 路线图」
 
 ## 许可证
