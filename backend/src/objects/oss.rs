@@ -1,10 +1,12 @@
 //! 真实的 OSS 客户端：`reqwest` + 自写 V4 请求签名。
 //!
-//! **使用 path-style 地址**（`https://oss-cn-chengdu.aliyuncs.com/bucket/key`），
-//! 因为官方签名文档给出的规范化请求示例就是 path-style
-//! （`/examplebucket/exampleobject`）。虚拟主机风格下 canonical URI 不含 bucket，
-//! 两者签出来的结果不同——这一点没在真桶上验过，第一次连真环境时如果拿到
-//! `SignatureDoesNotMatch`，先怀疑这里。
+//! **请求 URL 必须用虚拟主机风格**（`https://{bucket}.oss-cn-chengdu.aliyuncs.com/key`）：
+//! 真桶对 path-style（`https://oss-cn-chengdu.aliyuncs.com/{bucket}/key`）直接返回
+//! `403 SecondLevelDomainForbidden`。
+//!
+//! 但 canonical URI **仍要包含 bucket**（`/{bucket}/{key}`）——这一点与官方
+//! Python/JS SDK 的 V4 实现一致；虚拟主机风格下 canonical URI 少写 bucket 会得到
+//! `SignatureDoesNotMatch`。
 
 use std::time::Duration;
 
@@ -50,14 +52,39 @@ impl OssStore {
     }
 
     fn canonical_uri(&self, key: &str) -> String {
+        // 签名用的资源路径永远带 bucket（即使请求 URL 是虚拟主机风格）。
+        format!("/{}{}", self.bucket, Self::object_path(key))
+    }
+
+    /// 请求 URL 实际使用的路径：不带 bucket，只含编码后的 key。
+    fn object_path(key: &str) -> String {
         // 注意 `encode_uri_path` 只做百分号编码，**不会**补前导斜杠
         // （补斜杠的是 `sign::cdn::encode_path`，那是另一条链路）。
         let trimmed = key.trim_start_matches('/');
         if trimmed.is_empty() {
-            format!("/{}/", self.bucket)
+            "/".to_owned()
         } else {
-            format!("/{}/{}", self.bucket, encode_uri_path(trimmed))
+            format!("/{}", encode_uri_path(trimmed))
         }
+    }
+
+    /// 把区域级 endpoint 拼成虚拟主机风格的请求 URL。
+    fn request_url(&self, key: &str, query_string: &str) -> String {
+        let (scheme, host) = self
+            .api_endpoint
+            .split_once("://")
+            .unwrap_or(("https", self.api_endpoint.as_str()));
+        let authority = if host.starts_with(&format!("{}.", self.bucket)) {
+            host.to_owned()
+        } else {
+            format!("{}.{}", self.bucket, host)
+        };
+        let mut url = format!("{scheme}://{authority}{}", Self::object_path(key));
+        if !query_string.is_empty() {
+            url.push('?');
+            url.push_str(query_string);
+        }
+        url
     }
 
     fn signed_query(query: &[(&str, &str)]) -> String {
@@ -120,12 +147,8 @@ impl OssStore {
         let authorization = authorization_header(&credentials, &input)
             .map_err(|_| StoreError::new("请求签名失败"))?;
 
-        let mut url = format!("{}{uri}", self.api_endpoint);
         let query_string = Self::signed_query(query);
-        if !query_string.is_empty() {
-            url.push('?');
-            url.push_str(&query_string);
-        }
+        let url = self.request_url(key, &query_string);
 
         let mut request = self
             .client
@@ -311,7 +334,7 @@ mod tests {
     }
 
     #[test]
-    fn canonical_uri_is_path_style() {
+    fn canonical_uri_includes_bucket() {
         let store = store();
         assert_eq!(
             store.canonical_uri("originals/2026/12/01JB"),
@@ -319,6 +342,39 @@ mod tests {
         );
         // 列举用空前缀时，URI 是 bucket 根。
         assert_eq!(store.canonical_uri(""), "/media-home-storage/");
+    }
+
+    #[test]
+    fn request_url_is_virtual_host_style() {
+        let store = store();
+        assert_eq!(
+            store.request_url("originals/2026/12/01JB", ""),
+            "https://media-home-storage.oss-cn-chengdu.aliyuncs.com/originals/2026/12/01JB"
+        );
+        assert_eq!(
+            store.request_url("", "list-type=2&prefix=originals%2F"),
+            "https://media-home-storage.oss-cn-chengdu.aliyuncs.com/?list-type=2&prefix=originals%2F"
+        );
+        assert_eq!(
+            store.request_url("originals/低多边形.png", ""),
+            "https://media-home-storage.oss-cn-chengdu.aliyuncs.com/originals/%E4%BD%8E%E5%A4%9A%E8%BE%B9%E5%BD%A2.png"
+        );
+    }
+
+    #[test]
+    fn request_url_keeps_http_and_existing_bucket_host() {
+        let store = OssStore::new(
+            "http://media-home-storage.example.test:9000",
+            "media-home-storage",
+            "cn-chengdu",
+            "LTAIEXAMPLE",
+            "secret",
+        )
+        .unwrap();
+        assert_eq!(
+            store.request_url("a.jpg", ""),
+            "http://media-home-storage.example.test:9000/a.jpg"
+        );
     }
 
     #[test]

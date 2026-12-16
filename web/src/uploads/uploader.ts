@@ -61,6 +61,15 @@ interface AliOssClient {
 
 type AliOssConstructor = new (options: Record<string, unknown>) => AliOssClient
 
+/**
+ * ali-oss 的 `region` 选项要带 `oss-` 前缀（`oss-cn-chengdu`），
+ * 而后端签发票据时用的是标准地域 ID（`cn-chengdu`，签名 scope 也必须是这个）。
+ * 不改票据契约，在这里换算成 SDK 需要的格式。
+ */
+export function aliOssRegion(region: string): string {
+  return region.startsWith('oss-') ? region : `oss-${region}`
+}
+
 /** 把 ali-oss 的 checkpoint 形状转成我们自己存的形状。 */
 function toCheckpoint(raw: unknown, ticket: MultipartTicket, file: File): Checkpoint | null {
   if (!raw || typeof raw !== 'object') return null
@@ -105,7 +114,7 @@ export async function uploadMultipart(
   // 每个文件一个独立实例：`cancel()` 是 client 级全局标志，
   // 共用实例时取消 A 会连坐 B（#9）。
   const client = new OSS({
-    region: ticket.region,
+    region: aliOssRegion(ticket.region),
     bucket: ticket.bucket,
     accessKeyId: ticket.sts.access_key_id,
     accessKeySecret: ticket.sts.access_key_secret,
