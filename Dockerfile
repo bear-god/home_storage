@@ -6,12 +6,9 @@
 FROM rust:1-bookworm AS builder
 WORKDIR /src
 
-# 注意：本仓库目前**不提交 Cargo.lock**（见 .gitignore 里的说明），
-# 所以镜像里的依赖版本由构建时的索引决定。生成并提交 lock 文件后，
-# 这里可以改成 `cargo build --release --locked`。
-COPY Cargo.toml rust-toolchain.toml ./
+COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY backend ./backend
-RUN cargo build --release --bin home_storage
+RUN cargo build --release --locked --bin home_storage
 
 # ---------- 运行阶段 ----------
 FROM debian:bookworm-slim
