@@ -34,6 +34,7 @@ function formatBytes(bytes: number): string {
 
 export default function TimelinePage({ member, onChanged }: Props) {
   const [deleted, setDeleted] = useState(false)
+  const [selecting, setSelecting] = useState(false)
   const [selection, setSelection] = useState<Set<string>>(new Set())
   const [openId, setOpenId] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -46,6 +47,7 @@ export default function TimelinePage({ member, onChanged }: Props) {
   function switchMode(next: boolean) {
     if (next === deleted) return
     setDeleted(next)
+    setSelecting(false)
     setSelection(new Set())
     setOpenId(null)
     setMessage(null)
@@ -66,6 +68,7 @@ export default function TimelinePage({ member, onChanged }: Props) {
     try {
       await action()
       setMessage(done)
+      setSelecting(false)
       setSelection(new Set())
       setOpenId(null)
       timeline.reload()
@@ -78,7 +81,7 @@ export default function TimelinePage({ member, onChanged }: Props) {
   }
 
   function onCardClick(file: FileItem) {
-    if (selection.size > 0) {
+    if (selecting) {
       toggleSelect(file.id)
       return
     }
@@ -107,13 +110,13 @@ export default function TimelinePage({ member, onChanged }: Props) {
           </button>
         </div>
 
-        {selectedIds.length > 0 ? (
+        {selecting ? (
           <div className="flex items-center gap-2 text-sm">
             <span className="text-slate-600">已选 {selectedIds.length} 项</span>
             {deleted ? (
               <button
                 type="button"
-                disabled={busy}
+                disabled={busy || selectedIds.length === 0}
                 onClick={() =>
                   void run(async () => {
                     for (const id of selectedIds) await restoreFile(id)
@@ -126,7 +129,7 @@ export default function TimelinePage({ member, onChanged }: Props) {
             ) : (
               <button
                 type="button"
-                disabled={busy}
+                disabled={busy || selectedIds.length === 0}
                 onClick={() =>
                   void run(
                     () => batchDeleteFiles(selectedIds),
@@ -140,12 +143,23 @@ export default function TimelinePage({ member, onChanged }: Props) {
             )}
             <button
               type="button"
-              onClick={() => setSelection(new Set())}
+              onClick={() => {
+                setSelecting(false)
+                setSelection(new Set())
+              }}
               className="rounded-lg border border-slate-200 px-3 py-1.5 text-slate-500"
             >
               取消
             </button>
           </div>
+        ) : timeline.items.length > 0 ? (
+          <button
+            type="button"
+            onClick={() => setSelecting(true)}
+            className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-700"
+          >
+            多选
+          </button>
         ) : null}
       </header>
 
