@@ -15,6 +15,13 @@ export interface DonePart {
 
 export interface Checkpoint {
   uploadId: string
+  /** 后端的上传记录 id（`/api/uploads/{id}/credentials` 用它续签 STS）。 */
+  serverUploadId: string
+  /** OSS 上的对象 key（与后端上传记录绑定，续传时必须保持同一个）。 */
+  objectKey: string
+  bucket: string
+  /** 标准地域 ID（如 `cn-chengdu`），给 ali-oss 时再换算前缀。 */
+  region: string
   name: string
   size: number
   lastModified: number
@@ -38,6 +45,22 @@ export function matches(checkpoint: Checkpoint, file: FileFingerprint): boolean 
     checkpoint.name === file.name &&
     checkpoint.size === file.size &&
     checkpoint.lastModified === file.lastModified
+  )
+}
+
+/** 旧版本存下的 checkpoint 可能缺少续传所需的字段，不能拿来直接续传。 */
+export function isResumable(checkpoint: Checkpoint): boolean {
+  return (
+    typeof checkpoint.uploadId === 'string' &&
+    checkpoint.uploadId.length > 0 &&
+    typeof checkpoint.serverUploadId === 'string' &&
+    checkpoint.serverUploadId.length > 0 &&
+    typeof checkpoint.objectKey === 'string' &&
+    checkpoint.objectKey.length > 0 &&
+    typeof checkpoint.bucket === 'string' &&
+    checkpoint.bucket.length > 0 &&
+    typeof checkpoint.region === 'string' &&
+    checkpoint.region.length > 0
   )
 }
 

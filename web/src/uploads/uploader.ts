@@ -8,6 +8,7 @@
  */
 
 import type { MultipartTicket, SingleTicket } from '../api/types'
+import { refreshCredentials } from '../api/client'
 import type { Checkpoint, FileFingerprint } from './checkpoint'
 import { loadCheckpoint } from './checkpoint'
 
@@ -91,6 +92,10 @@ function toCheckpoint(raw: unknown, ticket: MultipartTicket, file: File): Checkp
 
   return {
     uploadId: candidate.uploadId,
+    serverUploadId: ticket.upload_id,
+    objectKey: ticket.key,
+    bucket: ticket.bucket,
+    region: ticket.region,
     name: file.name,
     size: file.size,
     lastModified: file.lastModified,
@@ -121,6 +126,14 @@ export async function uploadMultipart(
     stsToken: ticket.sts.security_token,
     authorizationV4: true,
     secure: true,
+    refreshSTSToken: async () => {
+      const fresh = await refreshCredentials(ticket.upload_id)
+      return {
+        accessKeyId: fresh.sts.access_key_id,
+        accessKeySecret: fresh.sts.access_key_secret,
+        stsToken: fresh.sts.security_token,
+      }
+    },
   })
   register?.({ cancel: () => client.cancel() })
 
@@ -130,16 +143,24 @@ export async function uploadMultipart(
     lastModified: file.lastModified,
   }
   const existing = await loadCheckpoint(fingerprint).catch(() => null)
+  const resumable =
+    existing &&
+    existing.serverUploadId === ticket.upload_id &&
+    existing.objectKey === ticket.key
+      ? existing
+      : null
 
   await client.multipartUpload(ticket.key, file, {
     partSize: ticket.part_size,
     parallel: 2,
-    checkpoint: existing
+    checkpoint: resumable
       ? {
-          uploadId: existing.uploadId,
-          fileSize: existing.size,
-          partSize: existing.partSize,
-          doneParts: existing.doneParts,
+          file,
+          name: ticket.key,
+          uploadId: resumable.uploadId,
+          fileSize: resumable.size,
+          partSize: resumable.partSize,
+          doneParts: resumable.doneParts,
         }
       : undefined,
     progress: (value: number, rawCheckpoint: unknown) => {

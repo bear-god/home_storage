@@ -3,6 +3,7 @@ import type {
   FileItem,
   FileListResponse,
   Member,
+  RefreshCredentialsResponse,
   Stats,
   ThumbnailTicket,
   UploadTicket,
@@ -134,6 +135,13 @@ export function createUpload(body: {
   content_type: string
 }): Promise<UploadTicket> {
   return apiFetch<UploadTicket>('/api/uploads', { method: 'POST', body })
+}
+
+export function refreshCredentials(uploadId: string): Promise<RefreshCredentialsResponse> {
+  return apiFetch<RefreshCredentialsResponse>(
+    `/api/uploads/${encodeURIComponent(uploadId)}/credentials`,
+    { method: 'POST' },
+  )
 }
 
 export function completeUpload(

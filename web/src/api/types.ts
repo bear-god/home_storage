@@ -84,6 +84,13 @@ export interface ThumbnailTicket {
   post: PostTicket
 }
 
+export interface RefreshCredentialsResponse {
+  upload_id: string
+  key: string
+  sts: StsCredentials
+  part_size: number
+}
+
 /** 服务端的统一错误形状：#10 规定 `{"error": {"code", "message"}}`。 */
 export interface ApiErrorPayload {
   error?: {

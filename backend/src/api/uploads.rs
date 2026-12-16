@@ -200,6 +200,10 @@ pub async fn refresh_credentials(
     let (_, member) = require_session(&state, &headers).await?;
     let file = load_owned_file(&state, &member.id, &id).await?;
 
+    if matches!(file.status.as_str(), "active" | "aborted") {
+        return Err(ApiError::conflict("conflict", "这条上传已经结束，无法继续"));
+    }
+
     let sts = state
         .sts
         .assume_role(&file.object_key, MULTIPART_STS_TTL_SECONDS)

@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { fingerprintOf, matches } from './checkpoint'
+import { fingerprintOf, isResumable, matches } from './checkpoint'
 import type { Checkpoint } from './checkpoint'
 
 const checkpoint: Checkpoint = {
   uploadId: 'abc',
+  serverUploadId: '01JB0000000000000000000001',
+  objectKey: 'originals/2026/12/01JB0000000000000000000001',
+  bucket: 'media-home-storage',
+  region: 'cn-chengdu',
   name: 'VID_0001.mp4',
   size: 1234,
   lastModified: 1_700_000_000_000,
@@ -41,5 +45,15 @@ describe('matches', () => {
     expect(matches(checkpoint, { ...checkpoint, name: 'other.mp4' })).toBe(false)
     expect(matches(checkpoint, { ...checkpoint, size: 1235 })).toBe(false)
     expect(matches(checkpoint, { ...checkpoint, lastModified: 1 })).toBe(false)
+  })
+})
+
+describe('isResumable', () => {
+  it('没有后端票据信息的 checkpoint 不能续传', () => {
+    expect(isResumable(checkpoint)).toBe(true)
+    expect(isResumable({ ...checkpoint, serverUploadId: '' })).toBe(false)
+    expect(isResumable({ ...checkpoint, objectKey: '' })).toBe(false)
+    expect(isResumable({ ...checkpoint, bucket: '' })).toBe(false)
+    expect(isResumable({ ...checkpoint, region: '' })).toBe(false)
   })
 })

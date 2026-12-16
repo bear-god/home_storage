@@ -2,10 +2,12 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   completeUpload,
   createUpload,
+  refreshCredentials,
   requestThumbnailTicket,
 } from '../api/client'
-import { saveCheckpoint } from './checkpoint'
-import type { Checkpoint } from './checkpoint'
+import { clearCheckpoint, isResumable, loadCheckpoint, saveCheckpoint } from './checkpoint'
+import type { Checkpoint, FileFingerprint } from './checkpoint'
+import type { MultipartTicket } from '../api/types'
 import { guessContentType, isAllowedSize, isAllowedType } from './plan'
 import { makeThumbnails, makeVideoCover } from './thumbnails'
 import type { Thumb } from './thumbnails'
@@ -31,6 +33,44 @@ export interface UploadItem {
 
 /** 同时传的文件数。分片内部的并发由 ali-oss 的 `parallel` 控制（#9）。 */
 const MAX_CONCURRENT = 2
+
+/**
+ * 如果 IndexedDB 里有同一文件的可用分片 checkpoint，就用原来的后端上传记录
+ * 续签 STS 并继续上传。否则返回 null，让调用方新建上传记录。
+ */
+async function resumeFromCheckpoint(file: File): Promise<MultipartTicket | null> {
+  const fingerprint: FileFingerprint = {
+    name: file.name,
+    size: file.size,
+    lastModified: file.lastModified,
+  }
+  const existing = await loadCheckpoint(fingerprint).catch(() => null)
+  if (!existing) return null
+  if (!isResumable(existing)) {
+    await clearCheckpoint(existing.uploadId).catch(() => undefined)
+    return null
+  }
+  try {
+    const fresh = await refreshCredentials(existing.serverUploadId)
+    if (fresh.upload_id !== existing.serverUploadId || fresh.key !== existing.objectKey) {
+      throw new Error('续传票据与 checkpoint 不一致')
+    }
+    return {
+      upload_id: fresh.upload_id,
+      mode: 'multipart',
+      key: fresh.key,
+      expires_at: fresh.sts.expires_at,
+      bucket: existing.bucket,
+      region: existing.region,
+      sts: fresh.sts,
+      part_size: fresh.part_size,
+    }
+  } catch {
+    // 后端记录已结束/不存在：丢掉旧 checkpoint，按新文件重新上传。
+    await clearCheckpoint(existing.uploadId).catch(() => undefined)
+    return null
+  }
+}
 
 function newId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -86,6 +126,8 @@ export function useUploadQueue(onCompleted?: () => void): UploadQueue {
   const running = useRef(new Set<string>())
   const cancels = useRef(new Map<string, UploadHandle>())
   const paused = useRef(new Set<string>())
+  // 暂停后旧的一次 run 还可能晚些抛出取消事件；用它判断回调是否已经过期。
+  const runTokens = useRef(new Map<string, number>())
   const completed = useRef(onCompleted)
   completed.current = onCompleted
 
@@ -95,8 +137,15 @@ export function useUploadQueue(onCompleted?: () => void): UploadQueue {
     )
   }, [])
 
+  const bumpToken = useCallback((id: string) => {
+    const next = (runTokens.current.get(id) ?? 0) + 1
+    runTokens.current.set(id, next)
+    return next
+  }, [])
+
   const run = useCallback(
     async (item: UploadItem) => {
+      const token = bumpToken(item.id)
       patch(item.id, { state: 'preparing', loaded: 0, error: null })
       try {
         const contentType = guessContentType(item.file.name, item.file.type)
@@ -117,11 +166,13 @@ export function useUploadQueue(onCompleted?: () => void): UploadQueue {
           if (cover) thumbs.push(cover)
         }
 
-        const ticket = await createUpload({
-          filename: item.file.name,
-          size: item.file.size,
-          content_type: contentType,
-        })
+        const ticket =
+          (await resumeFromCheckpoint(item.file)) ??
+          (await createUpload({
+            filename: item.file.name,
+            size: item.file.size,
+            content_type: contentType,
+          }))
         patch(item.id, { state: 'uploading' })
 
         const register = (handle: UploadHandle) => {
@@ -149,9 +200,19 @@ export function useUploadQueue(onCompleted?: () => void): UploadQueue {
           thumbs: declaredThumbs,
         })
 
+        if (ticket.mode === 'multipart') {
+          const saved = await loadCheckpoint({
+            name: item.file.name,
+            size: item.file.size,
+            lastModified: item.file.lastModified,
+          }).catch(() => null)
+          if (saved) await clearCheckpoint(saved.uploadId).catch(() => undefined)
+        }
+
         patch(item.id, { state: 'done', loaded: item.file.size })
         completed.current?.()
       } catch (cause: unknown) {
+        if (runTokens.current.get(item.id) !== token) return
         if (paused.current.has(item.id)) {
           // 用户主动暂停导致的取消，不该显示成失败。
           return
@@ -161,13 +222,14 @@ export function useUploadQueue(onCompleted?: () => void): UploadQueue {
           error: cause instanceof Error ? cause.message : '上传失败',
         })
       } finally {
+        if (runTokens.current.get(item.id) !== token) return
         running.current.delete(item.id)
         cancels.current.delete(item.id)
         // 触发一次调度，让下一个排队项开始。
         setItems((prev) => [...prev])
       }
     },
-    [patch],
+    [bumpToken, patch],
   )
 
   // 调度：有空位就启动排队项。
@@ -197,13 +259,14 @@ export function useUploadQueue(onCompleted?: () => void): UploadQueue {
 
   const pause = useCallback(
     (id: string) => {
+      bumpToken(id)
       paused.current.add(id)
       cancels.current.get(id)?.cancel()
       cancels.current.delete(id)
       running.current.delete(id)
       patch(id, { state: 'paused' })
     },
-    [patch],
+    [bumpToken, patch],
   )
 
   const resume = useCallback(
@@ -215,12 +278,13 @@ export function useUploadQueue(onCompleted?: () => void): UploadQueue {
   )
 
   const remove = useCallback((id: string) => {
+    bumpToken(id)
     cancels.current.get(id)?.cancel()
     cancels.current.delete(id)
     running.current.delete(id)
     paused.current.delete(id)
     setItems((prev) => prev.filter((item) => item.id !== id))
-  }, [])
+  }, [bumpToken])
 
   const clearFinished = useCallback(() => {
     setItems((prev) => prev.filter((item) => item.state !== 'done'))
