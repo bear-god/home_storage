@@ -5,33 +5,13 @@
 # API 直连 ECS，不经 ESA（#13）。证书来自阿里云免费证书，手工放到 ./certs。
 # 阿里云免费证书 90 天有效、不能自动续期——到期前用 scripts/check-cert-expiry.sh 提醒。
 #
-# 想改成自动续期：把两个站点里的 tls 换成 `tls you@example.com`（启用 ACME），重启即可。
+# 想改成自动续期：把 tls 换成 `tls you@example.com`（启用 ACME），重启即可。
 hs-api.beargod.cool {
 	tls /certs/api/fullchain.pem /certs/api/privkey.pem
 
 	encode gzip
 
 	reverse_proxy app:8080
-
-	log {
-		output stderr
-		format console
-	}
-}
-
-# 前端静态产物：本地 `VITE_API_BASE=https://hs-api.beargod.cool npm run build`
-# 后把 `web/dist` 放到 compose 的 HS_WEB_DIR 挂载目录。
-hs.beargod.cool {
-	tls /certs/web/fullchain.pem /certs/web/privkey.pem
-
-	encode gzip
-	root * /srv/web
-	try_files {path} /index.html
-	file_server
-
-	@assets path /assets/*
-	header @assets Cache-Control "public, max-age=31536000, immutable"
-	header /index.html Cache-Control "no-cache"
 
 	log {
 		output stderr
