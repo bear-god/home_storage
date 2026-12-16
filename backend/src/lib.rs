@@ -26,8 +26,11 @@ pub mod store;
 pub mod sts;
 pub mod timefmt;
 
+use axum::http::{header, HeaderValue, Method};
 use axum::{routing::get, Json, Router};
 use serde_json::{json, Value};
+use std::time::Duration;
+use tower_http::cors::CorsLayer;
 
 use api::AppState;
 
@@ -35,6 +38,16 @@ use api::AppState;
 ///
 /// 端点契约的唯一来源是 `utoipa` 生成的 OpenAPI（#10）；目前尚未接入。
 pub fn app(state: AppState) -> Router {
+    // 前端与 API 跨源但同站（ADR-0003）：只允许配置的前端 Origin，并允许携带 Cookie。
+    let web_origin = HeaderValue::from_str(&state.config.web_origin)
+        .expect("HS_WEB_ORIGIN 不是合法的 Origin（形如 https://hs.beargod.cool）");
+    let cors = CorsLayer::new()
+        .allow_origin(vec![web_origin])
+        .allow_credentials(true)
+        .allow_methods([Method::GET, Method::POST, Method::PATCH, Method::DELETE])
+        .allow_headers([header::CONTENT_TYPE])
+        .max_age(Duration::from_secs(600));
+
     Router::new()
         .route("/api/healthz", get(healthz))
         .merge(api::auth::routes())
@@ -42,6 +55,7 @@ pub fn app(state: AppState) -> Router {
         .merge(api::files::routes())
         .merge(api::members::routes())
         .with_state(state)
+        .layer(cors)
 }
 
 /// 健康检查：**不查库**。
@@ -54,10 +68,74 @@ async fn healthz() -> Json<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt;
 
     #[tokio::test]
     async fn healthz_returns_ok() {
         let Json(body) = healthz().await;
         assert_eq!(body["ok"], json!(true));
+    }
+
+    #[tokio::test]
+    async fn cors_allows_configured_origin_with_credentials() {
+        let (state, _store) = crate::api::test_state().await;
+        let response = app(state)
+            .oneshot(
+                Request::builder()
+                    .method("OPTIONS")
+                    .uri("/api/auth/login")
+                    .header("origin", "https://hs.beargod.cool")
+                    .header("access-control-request-method", "POST")
+                    .header("access-control-request-headers", "content-type")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response
+                .headers()
+                .get("access-control-allow-origin")
+                .unwrap(),
+            "https://hs.beargod.cool"
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get("access-control-allow-credentials")
+                .unwrap(),
+            "true"
+        );
+        assert!(response
+            .headers()
+            .get("access-control-allow-methods")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .contains("POST"));
+    }
+
+    #[tokio::test]
+    async fn cors_rejects_other_origins() {
+        let (state, _store) = crate::api::test_state().await;
+        let response = app(state)
+            .oneshot(
+                Request::builder()
+                    .uri("/api/healthz")
+                    .header("origin", "https://evil.example")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert!(response
+            .headers()
+            .get("access-control-allow-origin")
+            .is_none());
     }
 }

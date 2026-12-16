@@ -59,10 +59,35 @@ $EDITOR deploy/home-storage.env
 
 启动时会校验，缺项直接报错退出——不会跑到一半才 500。
 
-## 5. 起服务
+## 5. 构建前端与起服务
+
+前端是独立的静态产物，`VITE_API_BASE` 在构建时注入，所以要在部署机本地（或 CI）构建后把 `dist` 放到 ECS：
 
 ```bash
-export HS_IMAGE=registry.cn-chengdu.aliyuncs.com/<命名空间>/home-storage:<git sha>
+cd web
+npm ci
+VITE_API_BASE=https://hs-api.beargod.cool npm run build
+# 把 web/dist 同步到 ECS
+rsync -a --delete web/dist/ <user>@<ECS-IP>:/opt/home-storage/web-dist/
+```
+
+ECS 上的 `/opt/home-storage/.env`（给 compose 替换变量用）：
+
+```bash
+cat > .env <<'EOF'
+HS_IMAGE=<ACR实例域名>/<命名空间>/home-storage:<git sha>
+HS_HOST_DATA_DIR=/data/home-storage
+HS_CERT_DIR=/opt/home-storage/certs
+HS_WEB_DIR=/opt/home-storage/web-dist
+EOF
+chmod 600 .env
+```
+
+`HS_WEB_DIR` 会只读挂到 Caddy 的 `/srv/web`，由 `hs.beargod.cool` 提供；见 `deploy/Caddyfile`。
+
+后端默认只允许 `HS_WEB_ORIGIN=https://hs.beargod.cool` 跨源带凭证访问 API；如果前端域名不同，改 `deploy/home-storage.env` 里的 `HS_WEB_ORIGIN`（精确 Origin，不带结尾斜杠）。
+
+```bash
 docker compose pull
 docker compose up -d
 docker compose ps
@@ -84,28 +109,30 @@ docker compose run --rm -i app admin create --username <名字> --password-stdin
 
 ## 7. 证书
 
-阿里云免费证书签发后，把 `fullchain.pem` 与 `privkey.pem` 放进 `./certs/`：
+阿里云免费证书签发后，把两份证书分别放进 `./certs/api/`（API 域）与 `./certs/web/`（前端域）：
 
 ```bash
-sudo mkdir -p /opt/home-storage/certs && sudo chmod 700 /opt/home-storage/certs
-# 上传两个文件后
+sudo mkdir -p /opt/home-storage/certs/{api,web} && sudo chmod 700 /opt/home-storage/certs
+# 每个目录上传 fullchain.pem 与 privkey.pem 后
 docker compose restart caddy
 ```
 
 检查有效期：
 
 ```bash
-./scripts/check-cert-expiry.sh ./certs/fullchain.pem
+./scripts/check-cert-expiry.sh ./certs/api/fullchain.pem
+./scripts/check-cert-expiry.sh ./certs/web/fullchain.pem
 ```
 
 **每 90 天要做一次。** 建议挂 cron：
 
 ```bash
-0 9 * * * cd /opt/home-storage && ./scripts/check-cert-expiry.sh ./certs/fullchain.pem || \
+0 9 * * * cd /opt/home-storage && (./scripts/check-cert-expiry.sh ./certs/api/fullchain.pem && \
+  ./scripts/check-cert-expiry.sh ./certs/web/fullchain.pem) || \
   echo "home_storage 证书即将过期" | mail -s "证书告警" you@example.com
 ```
 
-想彻底摆脱手工续期：把 `deploy/Caddyfile` 里的 `tls /certs/...` 换成 `tls you@example.com`，重启 caddy，改用 ACME 自动签发。
+想彻底摆脱手工续期：把 `deploy/Caddyfile` 两个站点里的 `tls /certs/...` 换成 `tls you@example.com`，重启 caddy，改用 ACME 自动签发。
 
 ## 8. 备份
 

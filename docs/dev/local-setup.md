@@ -35,6 +35,7 @@ export HS_CDN_AUTH_KEY=example
 | `HS_BIND` | `0.0.0.0:8080` | 监听地址 |
 | `HS_DATA_DIR` | `./data` | SQLite 与临时文件所在目录 |
 | `HS_MEDIA_HOST` | `media-home-storage.beargod.cool` | 拼 CDN 签名 URL 用 |
+| `HS_WEB_ORIGIN` | `https://hs.beargod.cool` | 后端 CORS 允许的前端 Origin（生产跨源用；本地 Vite 代理同源，不需要改） |
 | `HS_STS_ROLE_ARN` | 空 | 不填则 >100 MiB 的分片上传不可用 |
 | `RUST_LOG` | `info` | 日志级别 |
 

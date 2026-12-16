@@ -52,6 +52,8 @@ pub struct AppConfig {
     pub secrets: Secrets,
     /// 媒体域名，用于拼 CDN 签名 URL。
     pub media_host: String,
+    /// 前端站点 Origin（精确值，不带结尾斜杠），用于 API 的 CORS 白名单。
+    pub web_origin: String,
     /// 没有配置 STS 时，分片上传不可用（≤100 MiB 的路径仍可用）。
     pub sts: Option<StsSettings>,
 }
@@ -102,6 +104,10 @@ pub fn from_env() -> Result<AppConfig, ConfigError> {
     let cdn_auth_key = read("HS_CDN_AUTH_KEY");
     let media_host =
         std::env::var("HS_MEDIA_HOST").unwrap_or_else(|_| "media-home-storage.beargod.cool".into());
+    let web_origin = std::env::var("HS_WEB_ORIGIN")
+        .unwrap_or_else(|_| "https://hs.beargod.cool".into())
+        .trim_end_matches('/')
+        .to_owned();
 
     if !missing.is_empty() {
         return Err(ConfigError { missing });
@@ -135,6 +141,7 @@ pub fn from_env() -> Result<AppConfig, ConfigError> {
             cdn_auth_key: cdn_auth_key.expect("已确认存在"),
         },
         media_host,
+        web_origin,
         sts,
     })
 }
@@ -154,6 +161,7 @@ pub fn for_tests() -> AppConfig {
             cdn_auth_key: "example-cdn-key".to_owned(),
         },
         media_host: "media-home-storage.beargod.cool".to_owned(),
+        web_origin: "https://hs.beargod.cool".to_owned(),
         sts: None,
     }
 }

@@ -30,6 +30,7 @@ services:
     volumes:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - ${HS_CERT_DIR:-./certs}:/certs:ro
+      - ${HS_WEB_DIR:-./web-dist}:/srv/web:ro
       - caddy_data:/data
       - caddy_config:/config
 
