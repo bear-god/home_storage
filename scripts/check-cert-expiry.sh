@@ -7,7 +7,7 @@
 # 退出码：0 正常 / 1 即将过期 / 2 无法检查
 set -euo pipefail
 
-CERT="${1:-./certs/fullchain.pem}"
+CERT="${1:-./certs/api/fullchain.pem}"
 WARN_DAYS="${WARN_DAYS:-30}"
 
 if [ ! -f "$CERT" ]; then

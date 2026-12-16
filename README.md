@@ -15,7 +15,7 @@
 | 完成复核（`HeadObject` + magic bytes） | ✅ | 同上 |
 | 时间线查询、软删除、回收站、彻底删除、统计 | ✅ | 同上 |
 | 清理任务（过期、物理删除、对账） | ✅ | 同上 |
-| 数据库备份到对象存储 | ✅ | 用内存对象存储测过 |
+| 数据库备份到对象存储 | ✅ | 内存对象存储测试 + 真实 OSS 备份验证 |
 | 前端登录 + 上传队列（直传、分片、续传、缩略图、视频封面） | ✅ | 37 个前端测试 + 构建 + 浏览器实机 |
 | **时间线界面**（按月分组、瀑布流、详情、回收站、批量操作） | ✅ | 同上 |
 | **真实 OSS 连通** | ✅ | 已连真桶验证（含 STS 分片） |
@@ -62,7 +62,7 @@ cargo run -- admin create --username me --password-stdin
 
 # 3. 起前端（另开一个终端）
 cd web
-npm install
+npm ci
 npm run dev
 ```
 
@@ -87,7 +87,7 @@ HS_TEST_OSS=1 cargo test -- --ignored
 
 ## 部署
 
-见 [部署与运维 Runbook](docs/ops/runbook.md)。镜像可用 `docker build -t home-storage .` 构建；CI 每次推送都会验证镜像能建出来。
+见 [部署与运维文档](docs/ops/README.md) 与 [生产事实快照](docs/ops/production.md)。镜像由 ACR 个人版绑定 GitHub 构建；CI 在 push main / PR 时会验证镜像能建出来。
 
 ## 目录结构
 
@@ -101,19 +101,21 @@ backend/            Rust 服务
     objects/        对象存储接口与实现
     domain.rs       上传状态机
 web/                React 前端
-deploy/             Caddyfile 与环境变量模板
+deploy/             环境变量模板、宿主 nginx 配置与 compose override（Caddyfile 为备选）
 docs/
   adr/              架构决策记录
-  ops/runbook.md    部署与运维
+  ops/              部署与运维（入口 docs/ops/README.md）
   dev/              本地开发
+  handoff/          带日期的验收记录
+  agents/           Agent 流程说明
 scripts/            运维脚本
 ```
 
 ## 文档
 
 - [术语表](GLOSSARY.md)
-- 架构决策：[0001 浏览器直传](docs/adr/0001-浏览器直传-oss.md)、[0002 读路径走 CDN 鉴权 URL](docs/adr/0002-读路径走-cdn-鉴权-url.md)、[0003 登录态用 HttpOnly Cookie](docs/adr/0003-登录态用-httpOnly-cookie.md)、[0005 媒体读链路改由 ESA 边缘函数](docs/adr/0005-媒体读链路改由-esa-边缘函数实现.md)
-- [部署与运维](docs/ops/runbook.md)
+- 架构决策：[0001 浏览器直传](docs/adr/0001-浏览器直传-oss.md)、[0002 读路径走 CDN 鉴权 URL](docs/adr/0002-读路径走-cdn-鉴权-url.md)、[0003 登录态用 HttpOnly Cookie](docs/adr/0003-登录态用-httpOnly-cookie.md)、[0005 媒体读链路改由 ESA 边缘函数](docs/adr/0005-媒体读链路改由-esa-边缘函数实现.md)、[0006 生产部署拓扑](docs/adr/0006-生产部署拓扑.md)
+- [部署与运维文档](docs/ops/README.md)
 - [本地开发](docs/dev/local-setup.md)
 - [验收完成记录（2026-12-17）](docs/handoff/2026-12-17-验收完成.md)
 - 路线图与决策票：GitHub Issues 里的「家庭文件服务 V1 路线图」

@@ -26,7 +26,7 @@ export HS_CDN_AUTH_KEY=example
 ```
 
 这些是**哨兵值**：够让进程起来、健康检查能过，但真正调用 OSS 时会失败。
-想打通上传链路，需要换成真桶与真凭据，并额外设置 `HS_OSS_API_ENDPOINT`。
+想打通上传链路，需要换成真桶与真凭据；`HS_OSS_API_ENDPOINT` 可选，默认由 `HS_OSS_REGION` 推导为 `https://oss-<region>.aliyuncs.com`。
 
 可选变量：
 
@@ -36,7 +36,7 @@ export HS_CDN_AUTH_KEY=example
 | `HS_DATA_DIR` | `./data` | SQLite 与临时文件所在目录 |
 | `HS_MEDIA_HOST` | `media-home-storage.beargod.cool` | 拼 CDN 签名 URL 用 |
 | `HS_WEB_ORIGIN` | `https://hs.beargod.cool` | 后端 CORS 允许的前端 Origin（生产跨源用；本地 Vite 代理同源，不需要改） |
-| `HS_STS_ROLE_ARN` | 空 | 不填则 >100 MiB 的分片上传不可用 |
+| `HS_STS_ROLE_ARN` | 未设置 | 不设置则 >100 MiB 的分片上传不可用；不要留空字符串（会被当成已配置） |
 | `RUST_LOG` | `info` | 日志级别 |
 
 ### 2. 起服务
@@ -76,7 +76,7 @@ HS_TEST_OSS=1 cargo test -- --ignored
 
 ```bash
 cd web
-npm install
+npm ci
 npm run dev
 ```
 
@@ -108,6 +108,6 @@ npm run build       # 产物在 dist/
 
 **`cargo test` 很慢**：`auth::password` 的测试会真的做 argon2id 哈希（19 MiB × 数次），这是刻意的。
 
-**前端 `npm install` 报错**：`ali-oss` 是被维护者放下的包（最后发布于 2025-05），我们对它的依赖被压在一层最小接口后面（`web/src/uploads/uploader.ts`）。
+**前端 `npm ci` 报错**：`ali-oss` 是被维护者放下的包（最后发布于 2025-05），我们对它的依赖被压在一层最小接口后面（`web/src/uploads/uploader.ts`）。
 
 **数据库想重置**：停服务，删掉 `HS_DATA_DIR/home_storage.db*`，重启即重建。

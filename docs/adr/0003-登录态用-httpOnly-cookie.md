@@ -6,7 +6,7 @@
 
 ## 背景
 
-前端在 `app.beargod.cool`，API 在 `api.beargod.cool`——**跨源但同站**。使用者是家人，凭证泄露的代价是全家照片。
+前端在 `hs.beargod.cool`，API 在 `hs-api.beargod.cool`——**跨源但同站**。使用者是家人，凭证泄露的代价是全家照片。
 
 ## 决定
 

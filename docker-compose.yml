@@ -1,6 +1,7 @@
-# 生产部署。步骤见 docs/ops/runbook.md。
+# 生产部署。步骤见 docs/ops/deploy.md。
 #
-# 镜像 tag 用 git sha（#26 / #13），回滚 = 改回旧 tag 再 `up -d`。
+# 镜像 tag 由发布流程决定：当前生产用 :latest；升级前固定 rollback 版本 tag，
+# 回滚与限制见 docs/ops/operations.md。部署步骤见 docs/ops/deploy.md。
 services:
   app:
     image: ${HS_IMAGE:?请在 .env 或命令行里设置 HS_IMAGE（形如 registry/x/home-storage:<sha>）}
