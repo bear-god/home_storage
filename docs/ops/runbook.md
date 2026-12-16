@@ -31,6 +31,8 @@ sudo usermod -aG docker <你的用户>   # 重新登录后生效
 docker compose version
 ```
 
+Docker Hub 官方镜像（`caddy:2-alpine`）在 ECS 上可能拉不动，需要在 `/etc/docker/daemon.json` 配 ACR 控制台「镜像工具 → 镜像加速器」给出的专属 `registry-mirrors` 地址。
+
 ## 2. 日志轮转（**不做会写满磁盘**）
 
 Docker 默认的 `json-file` 驱动**不轮转**。写 `/etc/docker/daemon.json`：
@@ -101,6 +103,16 @@ chmod 600 .env
 ```
 
 后端默认只允许 `HS_WEB_ORIGIN=https://hs.beargod.cool` 跨源带凭证访问 API；如果前端域名不同，改 `deploy/home-storage.env` 里的 `HS_WEB_ORIGIN`（精确 Origin，不带结尾斜杠）。
+
+如果 ECS 上已有 nginx 占用 80/443（例如本部署环境里它还在服务 `dr.beargod.cool`）：不要停它，改用宿主机 nginx 反代：
+
+```bash
+cp deploy/docker-compose.host-nginx.override.yml /opt/home-storage/docker-compose.override.yml
+sudo cp deploy/nginx-hs-api.conf /etc/nginx/conf.d/hs-api.conf
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+（`docker-compose.override.yml` 会禁用 caddy 服务并把 app 只绑定 `127.0.0.1:8080`。）
 
 ```bash
 docker compose pull
@@ -212,5 +224,5 @@ docker compose up -d
 
 ## 已知缺口
 
-- **镜像尚未推送到 ACR**：CI 目前只构建验证（`docker` job），推送需要配置仓库凭据。
-- **未在真机跑过**：本 runbook 由开发机撰写，首次部署时要边跑边补。
+- **CI 不自动推送 ACR**：GitHub CI 只构建验证（`docker` job），线上镜像由 ACR 绑定 GitHub 的构建规则产出。
+- **已在真机部署**：2026-12-17 于 Arch Linux ECS 上完成部署（宿主 nginx + Docker app，前端 OSS + ESA），首次部署暴露的问题已写进本 runbook。

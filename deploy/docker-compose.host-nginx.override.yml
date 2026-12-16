@@ -1,0 +1,9 @@
+# 如果 ECS 上已有 nginx 占用 80/443，把它复制成 /opt/home-storage/docker-compose.override.yml：
+# 禁用 caddy 服务，并把 app 只绑定到本机 127.0.0.1:8080 供 nginx 反代。
+services:
+  caddy:
+    profiles:
+      - disabled
+  app:
+    ports:
+      - "127.0.0.1:8080:8080"
