@@ -84,7 +84,7 @@ VITE_API_BASE=https://hs-api.beargod.cool npm run build
 ossutil cp -r web/dist/ oss://home-storage-web/ --update
 ```
 
-3. 在阿里云 ESA 控制台添加站点 `hs.beargod.cool`，源站选择该 OSS 桶（回源 Host 按控制台默认桶域名）；在 ESA 上传 `hs.beargod.cool` 的证书并开启强制 HTTPS；按 ESA 提示在 DNS 添加 CNAME 记录。建议缓存规则：`/assets/*` 长缓存（文件名带哈希），`/` 与 `/index.html` 短缓存/不缓存，开启压缩。
+3. 复用已有的 ESA 站点 `beargod.cool`（一个站点管理主域名及其子域名；免费版只允许 1 个站点，且不能把子域名单独作为站点接入）：在站点内添加 `hs` 主机记录并开启代理加速；用一条匹配 `Host = hs.beargod.cool` 的回源规则把源站指向该 OSS 桶（回源 Host 用桶域名 `<桶>.oss-cn-chengdu.aliyuncs.com`），避免影响 `beargod.cool` 其他子域名。在 ESA 上传 `hs.beargod.cool` 的证书并开启强制 HTTPS。建议用匹配 Host 的缓存规则：`/assets/*` 长缓存（文件名带哈希），`/` 与 `/index.html` 短缓存/不缓存，开启压缩。
 4. 后端默认允许 `HS_WEB_ORIGIN=https://hs.beargod.cool` 带凭证跨源访问 API；媒体桶的 CORS 也要允许 `https://hs.beargod.cool` 并暴露 `ETag`（已配置则无需重复）。前端域名变化时两处都要同步改。
 
 ## 6. 起后端服务
