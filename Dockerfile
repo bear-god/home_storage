@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1
-
 # ---------- 构建阶段 ----------
 # 用完整镜像而不是 slim：sqlx 的 libsqlite3-sys 需要 C 工具链，
 # 而 `rust:*-slim` 不保证带 build-essential。
