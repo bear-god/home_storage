@@ -14,15 +14,17 @@ export function useTimeline(deleted: boolean) {
   const [hasMore, setHasMore] = useState(true)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const inFlight = useRef(false)
   // 切换「时间线 / 回收站」时，晚到的响应不能污染当前列表。
   const generation = useRef(0)
+  // 只对「当前这一代」去重。旧一代的请求在途时，新一代（切换标签页、
+  // StrictMode 重放 effect）仍必须能发起，否则列表会永远停在加载中。
+  const inFlightGeneration = useRef<number | null>(null)
 
   const fetchPage = useCallback(
     async (nextCursor: string | null, replace: boolean) => {
-      if (inFlight.current) return
-      inFlight.current = true
       const current = generation.current
+      if (inFlightGeneration.current === current) return
+      inFlightGeneration.current = current
       setLoading(true)
       setError(null)
       try {
@@ -35,7 +37,9 @@ export function useTimeline(deleted: boolean) {
         if (current !== generation.current) return
         setError(cause instanceof Error ? cause.message : '加载失败')
       } finally {
-        inFlight.current = false
+        if (inFlightGeneration.current === current) {
+          inFlightGeneration.current = null
+        }
         if (current === generation.current) setLoading(false)
       }
     },
@@ -53,7 +57,7 @@ export function useTimeline(deleted: boolean) {
   }, [fetchPage])
 
   const loadMore = useCallback(() => {
-    if (inFlight.current || !hasMore) return
+    if (inFlightGeneration.current === generation.current || !hasMore) return
     void fetchPage(cursor, false)
   }, [cursor, hasMore, fetchPage])
 
