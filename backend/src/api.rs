@@ -138,7 +138,7 @@ impl ApiError {
     }
 
     fn with_context(mut self, context: &'static str) -> Self {
-        tracing::error!(context, "请求处理失败");
+        tracing::error!(context, "request handling failed");
         self.code = "internal";
         self
     }
@@ -146,7 +146,7 @@ impl ApiError {
 
 impl From<sqlx::Error> for ApiError {
     fn from(error: sqlx::Error) -> Self {
-        tracing::error!(%error, "数据库操作失败");
+        tracing::error!(%error, "database operation failed");
         Self::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             "internal",

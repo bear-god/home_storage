@@ -37,6 +37,7 @@ pub async fn expire_stale(
         handled += 1;
     }
 
+    tracing::info!(count = handled, "stale uploads expired");
     Ok(handled)
 }
 
@@ -63,6 +64,7 @@ pub async fn purge_deleted(
         handled += 1;
     }
 
+    tracing::info!(count = handled, "deleted files purged");
     Ok(handled)
 }
 
@@ -112,10 +114,20 @@ pub async fn reconcile(
     orphan_objects.sort();
     missing_objects.sort();
 
-    Ok(ReconcileReport {
+    let report = ReconcileReport {
         orphan_objects,
         missing_objects,
-    })
+    };
+    if report.is_clean() {
+        tracing::info!("reconcile clean");
+    } else {
+        tracing::warn!(
+            orphans = report.orphan_objects.len(),
+            missing = report.missing_objects.len(),
+            "reconcile found mismatches"
+        );
+    }
+    Ok(report)
 }
 
 #[cfg(test)]

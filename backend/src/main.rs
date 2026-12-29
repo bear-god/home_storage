@@ -38,12 +38,12 @@ async fn run_server(cli: &cli::Cli) -> i32 {
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::new(config.server.log_level.clone()))
         .init();
-    tracing::info!(config = %config_path.display(), "已加载配置");
+    tracing::info!(config = %config_path.display(), "loaded config");
 
     let pool = match cli::open_database(&config.server.data_dir).await {
         Ok(pool) => pool,
         Err(error) => {
-            tracing::error!("打开数据库失败：{error}");
+            tracing::error!(%error, "failed to open database");
             return 1;
         }
     };
@@ -58,7 +58,7 @@ async fn run_server(cli: &cli::Cli) -> i32 {
     ) {
         Ok(store) => Arc::new(store),
         Err(error) => {
-            tracing::error!("构造 OSS 客户端失败：{error}");
+            tracing::error!(%error, "failed to build oss client");
             Arc::new(UnavailableStore)
         }
     };
@@ -74,12 +74,12 @@ async fn run_server(cli: &cli::Cli) -> i32 {
         ) {
             Ok(provider) => Arc::new(provider),
             Err(error) => {
-                tracing::error!("构造 STS 客户端失败：{error}");
+                tracing::error!(%error, "failed to build sts client");
                 Arc::new(UnavailableStsProvider)
             }
         },
         None => {
-            tracing::warn!("未配置 sts.role_arn：超过 100 MiB 的分片上传不可用");
+            tracing::warn!("sts role arn missing, chunked uploads disabled");
             Arc::new(UnavailableStsProvider)
         }
     };
@@ -90,16 +90,16 @@ async fn run_server(cli: &cli::Cli) -> i32 {
     let listener = match tokio::net::TcpListener::bind(addr).await {
         Ok(listener) => listener,
         Err(error) => {
-            tracing::error!("绑定 {addr} 失败: {error}");
+            tracing::error!(%addr, %error, "failed to bind address");
             return 1;
         }
     };
 
-    tracing::info!(%addr, "home_storage 开始监听");
+    tracing::info!(%addr, "server listening");
     match axum::serve(listener, app(state)).await {
         Ok(()) => 0,
         Err(error) => {
-            tracing::error!("HTTP 服务异常退出：{error}");
+            tracing::error!(%error, "http server exited unexpectedly");
             1
         }
     }

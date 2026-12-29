@@ -116,7 +116,7 @@ pub async fn login(
         tokio::task::spawn_blocking(move || password::verify_password(&attempted, &stored))
             .await
             .map_err(|error| {
-                tracing::error!(%error, "密码校验任务失败");
+                tracing::error!(%error, "password verification task failed");
                 ApiError::new(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "internal",
@@ -132,7 +132,7 @@ pub async fn login(
     state.login_limiter.record_success(&ip);
 
     let plain_token = token::generate().map_err(|error| {
-        tracing::error!(%error, "生成会话 token 失败");
+        tracing::error!(%error, "session token generation failed");
         ApiError::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             "internal",
