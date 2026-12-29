@@ -1,13 +1,18 @@
-//! 命令行子命令。
+//! 命令行子命令与参数解析。
 //!
-//! 目前有 `admin create` 与 `backup`：前者用于库里没有成员时**引导**创建第一个管理员，
-//! 后者用 `VACUUM INTO` 生成一致性快照并上传到对象存储。
+//! 不带子命令时由 `main.rs` 启动服务；这里负责：
+//! - `config init`：生成默认配置文件；
+//! - `config check`：校验配置文件与必需环境变量（类似 `nginx -t`）；
+//! - `admin create`：库里没有成员时**引导**创建第一个管理员；
+//! - `backup`：用 `VACUUM INTO` 生成一致性快照并上传到对象存储。
 //!
 //! 密码从 **stdin** 读，不从参数读：命令行参数会进 shell 历史和进程列表。
 
 use std::io::BufRead;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
+use clap::{Parser, Subcommand};
 use sqlx::SqlitePool;
 
 use crate::auth::{password, token};
@@ -19,20 +24,91 @@ use crate::objects::ObjectStore;
 use crate::store;
 use crate::timefmt;
 
-pub const DEFAULT_DATA_DIR: &str = "data";
 pub const DB_FILE: &str = "home_storage.db";
 
-pub fn data_dir() -> PathBuf {
-    std::env::var("HS_DATA_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(DEFAULT_DATA_DIR))
+/// 顶层参数与子命令。
+#[derive(Debug, Parser, PartialEq, Eq)]
+#[command(name = "home_storage", version, about = "home_storage 家庭文件服务")]
+pub struct Cli {
+    /// 配置文件路径（默认 /etc/home-storage/config.toml）
+    #[arg(short, long, global = true, value_name = "PATH")]
+    pub config: Option<PathBuf>,
+
+    /// 覆盖配置文件里的 server.bind（启动服务时生效）
+    #[arg(long, global = true, value_name = "ADDR")]
+    pub bind: Option<SocketAddr>,
+
+    /// 覆盖配置文件里的 server.data_dir
+    #[arg(long, global = true, value_name = "DIR")]
+    pub data_dir: Option<PathBuf>,
+
+    /// 覆盖配置文件里的 server.log_level
+    #[arg(long, global = true, value_name = "LEVEL")]
+    pub log_level: Option<String>,
+
+    #[command(subcommand)]
+    pub command: Option<Command>,
+}
+
+impl Cli {
+    pub fn config_path(&self) -> PathBuf {
+        config::resolve_config_path(self.config.as_deref())
+    }
+
+    pub fn overrides(&self) -> config::Overrides {
+        config::Overrides {
+            bind: self.bind,
+            data_dir: self.data_dir.clone(),
+            log_level: self.log_level.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Subcommand, PartialEq, Eq)]
+pub enum Command {
+    /// 管理配置文件
+    Config {
+        #[command(subcommand)]
+        action: ConfigAction,
+    },
+    /// 管理成员
+    Admin {
+        #[command(subcommand)]
+        action: AdminAction,
+    },
+    /// 备份数据库并上传到对象存储
+    Backup,
+}
+
+#[derive(Debug, Subcommand, PartialEq, Eq)]
+pub enum ConfigAction {
+    /// 生成默认配置文件
+    Init {
+        /// 如果配置文件已存在则覆盖
+        #[arg(long)]
+        force: bool,
+    },
+    /// 校验配置文件与必需的环境变量（类似 nginx -t）
+    Check,
+}
+
+#[derive(Debug, Subcommand, PartialEq, Eq)]
+pub enum AdminAction {
+    /// 创建第一个管理员（库里已有成员时拒绝）
+    Create {
+        /// 管理员用户名
+        #[arg(long, short)]
+        username: String,
+        /// 从标准输入读取密码（避免进 shell 历史和进程列表）
+        #[arg(long)]
+        password_stdin: bool,
+    },
 }
 
 /// 打开（必要时创建）数据库并跑迁移。
-pub async fn open_database() -> Result<SqlitePool, Box<dyn std::error::Error>> {
-    let dir = data_dir();
-    std::fs::create_dir_all(&dir)?;
-    let pool = db::connect_file(&dir.join(DB_FILE), db::DEFAULT_MAX_CONNECTIONS).await?;
+pub async fn open_database(data_dir: &Path) -> Result<SqlitePool, Box<dyn std::error::Error>> {
+    std::fs::create_dir_all(data_dir)?;
+    let pool = db::connect_file(&data_dir.join(DB_FILE), db::DEFAULT_MAX_CONNECTIONS).await?;
     db::migrate(&pool).await?;
     Ok(pool)
 }
@@ -66,11 +142,6 @@ pub async fn create_admin(
     let id = token::generate()?;
     store::create_member(pool, &id, username, &hash, true, clock::now_ms()).await?;
     Ok(CreateAdminOutcome::Created)
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct CreateArgs {
-    username: String,
 }
 
 /// 把数据库快照传到对象存储，返回上传的 key。
@@ -111,30 +182,6 @@ pub async fn backup_database(
     Ok(key)
 }
 
-fn parse_create_args(rest: &[String]) -> Result<CreateArgs, String> {
-    let mut username: Option<String> = None;
-    let mut password_stdin = false;
-    let mut index = 0;
-
-    while index < rest.len() {
-        match rest[index].as_str() {
-            "--username" | "-u" => {
-                index += 1;
-                username = rest.get(index).cloned();
-            }
-            "--password-stdin" => password_stdin = true,
-            other => return Err(format!("未知参数：{other}")),
-        }
-        index += 1;
-    }
-
-    let username = username.ok_or("缺少 --username")?;
-    if !password_stdin {
-        return Err("必须用 --password-stdin 从标准输入读密码（避免进 shell 历史）".to_owned());
-    }
-    Ok(CreateArgs { username })
-}
-
 fn read_password_from_stdin() -> Result<String, String> {
     let mut line = String::new();
     std::io::stdin()
@@ -148,15 +195,87 @@ fn read_password_from_stdin() -> Result<String, String> {
     Ok(password)
 }
 
-async fn run_create(rest: &[String]) -> i32 {
-    let CreateArgs { username } = match parse_create_args(rest) {
-        Ok(args) => args,
-        Err(message) => {
-            eprintln!("{message}");
-            eprintln!("用法：home_storage admin create --username <名字> --password-stdin");
-            return 2;
+/// 执行非服务子命令，返回退出码。
+pub async fn run_command(cli: &Cli, command: &Command) -> i32 {
+    match command {
+        Command::Config { action } => run_config(cli, action),
+        Command::Admin { action } => run_admin(cli, action).await,
+        Command::Backup => run_backup(cli).await,
+    }
+}
+
+fn run_config(cli: &Cli, action: &ConfigAction) -> i32 {
+    match action {
+        ConfigAction::Init { force } => run_config_init(cli, *force),
+        ConfigAction::Check => run_config_check(cli),
+    }
+}
+
+fn run_config_init(cli: &Cli, force: bool) -> i32 {
+    let path = cli.config_path();
+    if path.exists() && !force {
+        eprintln!("配置文件已存在：{}（如需覆盖请加 --force）", path.display());
+        return 1;
+    }
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            if let Err(error) = std::fs::create_dir_all(parent) {
+                eprintln!("创建配置目录失败（{}）：{error}", parent.display());
+                return 1;
+            }
         }
-    };
+    }
+    if let Err(error) = std::fs::write(&path, config::default_config_toml()) {
+        eprintln!("写入配置文件失败（{}）：{error}", path.display());
+        return 1;
+    }
+
+    println!("已生成默认配置文件：{}", path.display());
+    println!("请按需编辑该文件；密钥通过环境变量提供：");
+    println!("  HS_OSS_ACCESS_KEY_ID、HS_OSS_ACCESS_KEY_SECRET、HS_CDN_AUTH_KEY");
+    0
+}
+
+fn run_config_check(cli: &Cli) -> i32 {
+    let path = cli.config_path();
+    match config::load_app_config(&path, &cli.overrides()) {
+        Ok(config) => {
+            println!("配置检查通过：{}", path.display());
+            println!("  监听地址：{}", config.server.bind);
+            println!("  数据目录：{}", config.server.data_dir.display());
+            println!("  日志级别：{}", config.server.log_level);
+            println!("  OSS 桶：{}（{}）", config.oss.bucket, config.oss.region);
+            println!("  OSS endpoint：{}", config.oss.endpoint);
+            println!("  媒体域名：{}", config.media_host);
+            println!("  前端 Origin：{}", config.web_origin);
+            println!(
+                "  STS：{}",
+                if config.sts.is_some() {
+                    "已配置"
+                } else {
+                    "未配置（>100 MiB 分片上传不可用）"
+                }
+            );
+            0
+        }
+        Err(error) => {
+            eprintln!("配置检查失败：");
+            eprintln!("{error}");
+            1
+        }
+    }
+}
+
+async fn run_admin(cli: &Cli, action: &AdminAction) -> i32 {
+    let AdminAction::Create {
+        username,
+        password_stdin,
+    } = action;
+    if !password_stdin {
+        eprintln!("必须用 --password-stdin 从标准输入读密码（避免进 shell 历史）");
+        eprintln!("用法：home_storage admin create --username <名字> --password-stdin");
+        return 2;
+    }
 
     let plain_password = match read_password_from_stdin() {
         Ok(password) => password,
@@ -166,7 +285,15 @@ async fn run_create(rest: &[String]) -> i32 {
         }
     };
 
-    let pool = match open_database().await {
+    let base = match config::load_base_config(&cli.config_path(), &cli.overrides()) {
+        Ok(base) => base,
+        Err(error) => {
+            eprintln!("{error}");
+            return 1;
+        }
+    };
+
+    let pool = match open_database(&base.server.data_dir).await {
         Ok(pool) => pool,
         Err(error) => {
             eprintln!("打开数据库失败：{error}");
@@ -174,7 +301,7 @@ async fn run_create(rest: &[String]) -> i32 {
         }
     };
 
-    match create_admin(&pool, &username, &plain_password).await {
+    match create_admin(&pool, username, &plain_password).await {
         Ok(CreateAdminOutcome::Created) => {
             println!("已创建管理员：{username}");
             0
@@ -190,30 +317,15 @@ async fn run_create(rest: &[String]) -> i32 {
     }
 }
 
-/// 命中子命令就执行并返回退出码；否则返回 `None`，由调用方继续起服务。
-pub async fn maybe_run(args: &[String]) -> Option<i32> {
-    match args.get(1).map(String::as_str) {
-        Some("admin") => Some(match args.get(2).map(String::as_str) {
-            Some("create") => run_create(&args[3..]).await,
-            _ => {
-                eprintln!("用法：home_storage admin create --username <名字> --password-stdin");
-                2
-            }
-        }),
-        Some("backup") => Some(run_backup().await),
-        _ => None,
-    }
-}
-
-async fn run_backup() -> i32 {
-    let config = match config::from_env() {
+async fn run_backup(cli: &Cli) -> i32 {
+    let config = match config::load_app_config(&cli.config_path(), &cli.overrides()) {
         Ok(config) => config,
         Err(error) => {
             eprintln!("{error}");
             return 1;
         }
     };
-    let pool = match open_database().await {
+    let pool = match open_database(&config.server.data_dir).await {
         Ok(pool) => pool,
         Err(error) => {
             eprintln!("打开数据库失败：{error}");
@@ -234,7 +346,7 @@ async fn run_backup() -> i32 {
         }
     };
 
-    match backup_database(&pool, &store, clock::now_ms(), &data_dir()).await {
+    match backup_database(&pool, &store, clock::now_ms(), &config.server.data_dir).await {
         Ok(key) => {
             println!("备份已上传：{key}");
             0
@@ -250,11 +362,139 @@ async fn run_backup() -> i32 {
 mod tests {
     use super::*;
     use crate::auth::password;
+    use clap::Parser;
 
     async fn pool() -> SqlitePool {
         let pool = db::connect_with("sqlite::memory:", 1).await.unwrap();
         db::migrate(&pool).await.unwrap();
         pool
+    }
+
+    #[test]
+    fn bare_invocation_uses_default_config_path() {
+        let cli = Cli::try_parse_from(["home_storage"]).unwrap();
+        assert_eq!(cli.command, None);
+        assert_eq!(
+            cli.config_path(),
+            PathBuf::from(config::DEFAULT_CONFIG_PATH)
+        );
+        assert_eq!(cli.overrides(), config::Overrides::default());
+    }
+
+    #[test]
+    fn parses_config_path_and_overrides() {
+        let cli = Cli::try_parse_from([
+            "home_storage",
+            "--config",
+            "/tmp/custom.toml",
+            "--bind",
+            "127.0.0.1:9090",
+            "--data-dir",
+            "/tmp/data",
+            "--log-level",
+            "debug",
+            "config",
+            "check",
+        ])
+        .unwrap();
+
+        assert_eq!(cli.config_path(), PathBuf::from("/tmp/custom.toml"));
+        assert_eq!(
+            cli.overrides(),
+            config::Overrides {
+                bind: Some("127.0.0.1:9090".parse().unwrap()),
+                data_dir: Some(PathBuf::from("/tmp/data")),
+                log_level: Some("debug".to_owned()),
+            }
+        );
+        assert_eq!(
+            cli.command,
+            Some(Command::Config {
+                action: ConfigAction::Check
+            })
+        );
+    }
+
+    #[test]
+    fn global_options_work_after_subcommand() {
+        let cli =
+            Cli::try_parse_from(["home_storage", "config", "check", "--config", "/tmp/x.toml"])
+                .unwrap();
+        assert_eq!(cli.config_path(), PathBuf::from("/tmp/x.toml"));
+        assert_eq!(
+            cli.command,
+            Some(Command::Config {
+                action: ConfigAction::Check
+            })
+        );
+    }
+
+    #[test]
+    fn parses_config_init_admin_create_and_backup() {
+        let init = Cli::try_parse_from(["home_storage", "config", "init", "--force"]).unwrap();
+        assert_eq!(
+            init.command,
+            Some(Command::Config {
+                action: ConfigAction::Init { force: true }
+            })
+        );
+
+        let create = Cli::try_parse_from([
+            "home_storage",
+            "admin",
+            "create",
+            "--username",
+            "mom",
+            "--password-stdin",
+        ])
+        .unwrap();
+        assert_eq!(
+            create.command,
+            Some(Command::Admin {
+                action: AdminAction::Create {
+                    username: "mom".to_owned(),
+                    password_stdin: true,
+                }
+            })
+        );
+
+        let backup = Cli::try_parse_from(["home_storage", "backup"]).unwrap();
+        assert_eq!(backup.command, Some(Command::Backup));
+    }
+
+    #[test]
+    fn rejects_invalid_bind_and_unknown_args() {
+        assert!(Cli::try_parse_from(["home_storage", "--bind", "not-an-addr"]).is_err());
+        assert!(Cli::try_parse_from(["home_storage", "--oops"]).is_err());
+        assert!(Cli::try_parse_from(["home_storage", "admin", "create"]).is_err());
+    }
+
+    #[test]
+    fn config_init_writes_default_file_and_requires_force_to_overwrite() {
+        let path = std::env::temp_dir()
+            .join(format!("hs-cli-config-{}", std::process::id()))
+            .join("config.toml");
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::remove_dir_all(parent);
+        }
+        let cli = Cli {
+            config: Some(path.clone()),
+            bind: None,
+            data_dir: None,
+            log_level: None,
+            command: None,
+        };
+
+        assert_eq!(run_config_init(&cli, false), 0);
+        assert!(path.exists());
+        assert_eq!(run_config_init(&cli, false), 1);
+        assert_eq!(run_config_init(&cli, true), 0);
+
+        let base = config::load_base_config(&path, &config::Overrides::default()).unwrap();
+        assert_eq!(base.server, config::ServerSettings::default());
+        assert_eq!(base.oss.bucket, "media-home-storage");
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[tokio::test]
@@ -291,40 +531,6 @@ mod tests {
         let pool = pool().await;
         assert!(create_admin(&pool, "  ", "secret").await.is_err());
         assert!(create_admin(&pool, "mom", "").await.is_err());
-    }
-
-    #[test]
-    fn parses_flags() {
-        let args: Vec<String> = ["--username", "mom", "--password-stdin"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        assert_eq!(
-            parse_create_args(&args),
-            Ok(CreateArgs {
-                username: "mom".to_owned()
-            })
-        );
-    }
-
-    #[test]
-    fn requires_password_stdin() {
-        let args: Vec<String> = ["--username", "mom"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        assert!(parse_create_args(&args).is_err());
-    }
-
-    #[test]
-    fn rejects_unknown_flags_and_missing_username() {
-        let unknown: Vec<String> = ["--username", "mom", "--password-stdin", "--oops"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        assert!(parse_create_args(&unknown).is_err());
-        let missing: Vec<String> = ["--password-stdin"].iter().map(|s| s.to_string()).collect();
-        assert!(parse_create_args(&missing).is_err());
     }
 
     #[tokio::test]

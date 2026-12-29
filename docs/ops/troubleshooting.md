@@ -58,8 +58,8 @@
   3. key 路径编码不一致（保留 `/`、非 ASCII 百分号编码）
   4. 写入对象时 `content-type` 参与签名但请求头没带/不一致
   5. 时间戳/region/派生前缀错：`aliyun_v4` 前缀是拼在 **Secret** 前面，不是日期前面
-- **排查**：对照 `backend/src/sign/v4.rs`、`sign/request.rs` 的官方向量测试；用 `RUST_LOG=debug` 看请求；
-  检查 `HS_OSS_REGION` 是标准地域 ID（如 `cn-chengdu`）。
+- **排查**：对照 `backend/src/sign/v4.rs`、`sign/request.rs` 的官方向量测试；用 `--log-level debug`
+  或配置文件 `[server].log_level = "debug"` 看请求；检查 `[oss].region` 是标准地域 ID（如 `cn-chengdu`）。
 
 ### STS 报 `NoPermission` / 申请临时凭证失败
 
@@ -68,7 +68,8 @@
 - **排查**：确认用户有自定义策略 `Action: sts:AssumeRole`、`Resource: acs:ram::<账号ID>:role/home-storage-uploader`；
   角色信任策略 `Principal.RAM` 含 `acs:ram::<账号ID>:user/home-storage-app`；角色权限策略允许
   `originals/*` 与 `thumbs/*` 的 `PutObject/AbortMultipartUpload/ListParts`。
-- **另一个坑**：`HS_STS_ROLE_ARN=` 留空会被后端判断为「已配置」并导致内部错误；不需要 STS 时删除整行。
+- **配置问题**：`[sts]` 整段可选；不需要 STS 时删除整段。如果保留 `[sts]` 但 `role_arn` 为空，
+  `config check` 与启动都会明确报错。
 
 ### 浏览器上传失败：`Failed to fetch`（直传 PostObject 阶段）
 
@@ -95,7 +96,7 @@
 
 ### 浏览器报跨域 / 预检失败 / Cookie 不发送
 
-- 后端 CORS 只允许精确的 `HS_WEB_ORIGIN`（默认 `https://hs.beargod.cool`，**不要带结尾斜杠**）并允许 credentials。
+- 后端 CORS 只允许精确的 `[http].web_origin`（默认 `https://hs.beargod.cool`，**不要带结尾斜杠**）并允许 credentials。
 - **验证**：
   ```bash
   curl -sS -i -X OPTIONS https://hs-api.beargod.cool/api/auth/login \
@@ -104,7 +105,8 @@
     -H 'Access-Control-Request-Headers: content-type'
   ```
   期望 `200`，`Access-Control-Allow-Origin: https://hs.beargod.cool`、`Access-Control-Allow-Credentials: true`。
-- 若前端域名不同：改 `deploy/home-storage.env` 的 `HS_WEB_ORIGIN`，`docker compose up -d app` 重建容器；
+- 若前端域名不同：改 `deploy/home-storage.toml` 的 `[http].web_origin`，先跑
+  `docker compose run --rm app config check`，再 `docker compose up -d app` 重建容器；
   同时把新 Origin 加入媒体桶 CORS；前端重新用对应 `VITE_API_BASE` 构建。
 - 前端域名若从 `*.beargod.cool` 改到不同注册域，Cookie `SameSite=Lax` 会失效，需要重新评估（见 ADR-0003）。
 - 前端必须带 `credentials: 'include'`（代码已处理）；`VITE_API_BASE` 是构建时注入，改完要重新 build 并上传。
@@ -128,6 +130,18 @@
   确认资源类型是 JS/CSS，且源站没有返回 `Content-Encoding` / `cache-control: no-transform`。
 
 ## ECS、宿主机反向代理与 Docker
+
+### `config check` 或启动时报配置错误
+
+- **先跑校验**：`cd /opt/home-storage && docker compose run --rm app config check`
+  （或 `home_storage --config <路径> config check`），它会一次性列出配置文件与环境变量的全部问题。
+- `读取配置文件失败`：确认 `/opt/home-storage/deploy/home-storage.toml` 已从模板复制，
+  compose 会把它挂载到容器内 `/etc/home-storage/config.toml`；手动指定路径时检查 `--config`。
+- `解析配置文件失败`：TOML 语法错误或写了未知字段（拼错键也会报错），按 [deploy.md](deploy.md#4-配置文件与环境变量) 的字段表核对。
+- `缺少必需的环境变量`：`deploy/home-storage.env` 缺 `HS_OSS_ACCESS_KEY_ID`、
+  `HS_OSS_ACCESS_KEY_SECRET` 或 `HS_CDN_AUTH_KEY`（空值也算缺失）。
+- `server.bind 不是合法的监听地址` 等字段校验失败：按报错里的字段名改配置文件，
+  或临时用 `--bind` / `--data-dir` / `--log-level` 覆盖排查。
 
 ### `docker compose up -d` 后 API 公网地址不通 / 502
 
@@ -164,8 +178,10 @@
 ### `backup` 失败
 
 - 检查 `docker compose logs` 或直接看 `docker compose run --rm app backup` 输出。
-- 常见：`deploy/home-storage.env` 缺 OSS 凭证/桶配置；RAM 用户无 `backups/db/` 的 `PutObject`；
+- 常见：`deploy/home-storage.toml` 缺 OSS 桶配置或路径错；`deploy/home-storage.env` 缺 OSS 凭证；
+  RAM 用户无 `backups/db/` 的 `PutObject`；
   数据目录权限/空间不足（需可写 `/var/lib/home-storage`，宿主属主 `10001:10001`）。
+- 先跑 `docker compose run --rm app config check` 排除配置与密钥问题。
 - 成功后确认 OSS `backups/db/db-YYYYMMDD.sqlite` 存在且非零；文件名按 UTC 日期。
 
 ### 恢复后启动失败或数据异常

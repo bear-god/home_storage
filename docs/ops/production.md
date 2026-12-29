@@ -58,6 +58,7 @@
 - 操作系统：Arch Linux。
 - 后端：`/opt/home-storage` 下的 Docker Compose；只运行 **app** 容器，仓库不包含反向代理配置。
   - `docker-compose.yml` 默认把容器 8080 发布到宿主机 `127.0.0.1:8080`。
+  - 非敏感配置来自 `deploy/home-storage.toml`，只读挂载到容器内默认路径 `/etc/home-storage/config.toml`。
   - API 的反向代理与 TLS 由宿主机自行选择工具并管理：将 `https://hs-api.beargod.cool` 转发到
     `127.0.0.1:8080`；证书、配置校验、重载与日志均不在仓库范围（见 [ADR-0007](../adr/0007-反向代理与-tls-由宿主机负责.md)）。
 - 数据目录：宿主 `/data/home-storage`（属主 `10001:10001`）挂载到容器 `/var/lib/home-storage`；
@@ -81,10 +82,14 @@
 
 ## 6. 配置与安全边界
 
-- 后端环境变量位于 `/opt/home-storage/deploy/home-storage.env`（`600` 权限，不进仓库）；
+- 非敏感配置位于 `/opt/home-storage/deploy/home-storage.toml`（不进仓库），容器内默认读取
+  `/etc/home-storage/config.toml`；`--config` 可指定其他路径，`--bind` / `--data-dir` / `--log-level`
+  可用命令行覆盖。`config check`（类似 `nginx -t`）校验配置文件与必需环境变量；
+  `config init` 生成默认配置文件。字段全集与说明见 [deploy.md](deploy.md#4-配置文件与环境变量)。
+- 敏感信息只通过 `/opt/home-storage/deploy/home-storage.env` 的 3 个环境变量提供
+  （`HS_OSS_ACCESS_KEY_ID`、`HS_OSS_ACCESS_KEY_SECRET`、`HS_CDN_AUTH_KEY`，`600` 权限，不进仓库）；
   compose 变量位于 `/opt/home-storage/.env`（`HS_IMAGE`、`HS_HOST_DATA_DIR`）。
-  变量全集与说明见 [deploy.md](deploy.md#4-环境变量参考)。
-- `HS_WEB_ORIGIN=https://hs.beargod.cool`：后端 CORS 只允许这个精确 Origin 携带 Cookie 访问 API。
+- `[http].web_origin=https://hs.beargod.cool`：后端 CORS 只允许这个精确 Origin 携带 Cookie 访问 API。
 - 登录态是 `hs-api.beargod.cool` 的 host-only `HttpOnly; Secure; SameSite=Lax` Cookie；
   前端域名拿不到 Cookie。
 - 登录限流：每个客户端 key 每 60 秒最多 10 次尝试；连续失败 5 次后按 `2^(n-5)` 秒退避（上限 30 秒），成功后清零；

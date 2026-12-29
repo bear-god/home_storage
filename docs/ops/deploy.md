@@ -130,11 +130,12 @@
      }
      ```
 
-3. 把角色 ARN（`acs:ram::<账号ID>:role/home-storage-uploader`）填入服务端 `HS_STS_ROLE_ARN`。
+3. 把角色 ARN（`acs:ram::<账号ID>:role/home-storage-uploader`）填入
+   `deploy/home-storage.toml` 的 `[sts].role_arn`。
    不配置 STS 时 ≤100 MiB 的 PostObject 上传仍然可用，但 >100 MiB 分片上传不可用。
 
-> 注：当前后端 `config.rs` 对 `HS_STS_ROLE_ARN` 的判断是「环境变量存在即已配置」，
-> 留空字符串会被当成已配置并导致分片请求报内部错误；不需要分片上传时请**删除整行**（不要留空值）。
+> 注：`[sts]` 整段可选；不需要分片上传时**删除整段**。如果写了 `[sts]` 但 `role_arn` 为空，
+> 启动与 `config check` 会明确报错，不会被当成已配置。
 
 ## 2. ACR 镜像仓库与构建
 
@@ -211,9 +212,65 @@ sudo chown -R beargod:beargod /opt/home-storage
 或只拷贝 `docker-compose.yml`、`deploy/`、`scripts/`）。
 反向代理配置、TLS 证书与私钥由宿主机侧管理，不要放进仓库目录。
 
-## 4. 环境变量参考
+## 4. 配置文件与环境变量
 
-### 4.1 服务端环境变量（`deploy/home-storage.env`）
+配置分两层：**非敏感配置在 TOML 配置文件**，**密钥只通过环境变量提供**。
+配置文件默认位置是 `/etc/home-storage/config.toml`，也可以用全局参数 `--config <路径>`（或 `-c`）指定；
+容器里由 compose 把 `deploy/home-storage.toml` 只读挂载到默认位置。
+
+### 4.1 配置文件（`deploy/home-storage.toml`）
+
+从模板复制后按需修改（也可以在一台已有二进制的机器上执行
+`home_storage config init --config <路径>` 生成默认配置；`--force` 可覆盖已有文件）：
+
+```bash
+cd /opt/home-storage
+cp deploy/home-storage.toml.example deploy/home-storage.toml
+$EDITOR deploy/home-storage.toml
+```
+
+`deploy/home-storage.toml` 已在 `.gitignore` 中，不进仓库；文件里**不要写任何密钥**。
+
+| 配置项 | 必填 | 默认值 | 作用 / 易错点 |
+|---|---|---|---|
+| `[server].bind` | 否 | `0.0.0.0:8080` | 服务监听地址；容器内保持 `0.0.0.0:8080` |
+| `[server].data_dir` | 否 | `data`（部署模板为 `/var/lib/home-storage`） | SQLite 与临时快照目录；对应挂载到宿主 `/data/home-storage` |
+| `[server].log_level` | 否 | `info` | tracing 日志过滤表达式（`debug` 可排查签名/请求） |
+| `[oss].bucket` | **是** | — | 媒体 OSS 桶名（线上 `media-home-storage`） |
+| `[oss].endpoint` | **是** | — | 浏览器直传用的桶域名，形如 `https://<bucket>.oss-<region>.aliyuncs.com` |
+| `[oss].api_endpoint` | 否 | `https://oss-<region>.aliyuncs.com` | 服务端调用 OSS REST API 的区域级 endpoint |
+| `[oss].region` | **是** | — | 标准地域 ID（如 `cn-chengdu`）；签名 scope 用这个；前端会换算成 `oss-cn-chengdu` 给 ali-oss |
+| `[media].host` | 否 | `media-home-storage.beargod.cool` | 拼媒体签名 URL 的域名 |
+| `[http].web_origin` | 否 | `https://hs.beargod.cool` | API CORS 白名单（精确 Origin、不带结尾斜杠）；换前端域名时改这里 |
+| `[sts].role_arn` | 否 | 未设置 | 分片上传角色 ARN；不需要时**删除整个 `[sts]` 段**，写了但为空会校验失败 |
+| `[sts].endpoint` | 否 | `https://sts.aliyuncs.com` | STS 区域/全局 endpoint |
+| `[sts].session_name` | 否 | `home-storage` | STS 会话名 |
+
+配置文件解析会拒绝未知字段（拼错键会直接报错）；
+空 `[http].web_origin` 仍会被校验拒绝，不会悄悄回退默认值。
+
+### 4.2 命令行覆盖与配置检查
+
+易变的运行参数可以直接用命令行参数覆盖配置文件（全局参数，放在子命令前后均可）：
+
+| 命令行参数 | 覆盖项 |
+|---|---|
+| `--config <PATH>` / `-c <PATH>` | 配置文件路径（默认 `/etc/home-storage/config.toml`） |
+| `--bind <ADDR>` | `[server].bind` |
+| `--data-dir <DIR>` | `[server].data_dir` |
+| `--log-level <LEVEL>` | `[server].log_level` |
+
+用 `config check` 检查配置文件与必需环境变量（类似 `nginx -t`，不改任何状态；通过返回 0，失败返回 1 并列出全部问题）：
+
+```bash
+# 在 ECS 上（通过 compose 注入 env_file 并挂载配置）
+docker compose run --rm app config check
+
+# 或直接指定配置文件
+home_storage --config /opt/home-storage/deploy/home-storage.toml config check
+```
+
+### 4.3 敏感环境变量（`deploy/home-storage.env`）
 
 从模板复制后填写（`deploy/home-storage.env` 不进仓库）：
 
@@ -224,29 +281,15 @@ chmod 600 deploy/home-storage.env
 $EDITOR deploy/home-storage.env
 ```
 
-| 变量 | 必填 | 默认值 | 作用 / 易错点 |
-|---|---|---|---|
-| `HS_BIND` | 否 | `0.0.0.0:8080` | 服务监听地址；容器内保持 `0.0.0.0:8080` |
-| `HS_DATA_DIR` | 否 | `data` | SQLite 与临时快照目录；compose 模板设为 `/var/lib/home-storage`（挂载到宿主 `/data/home-storage`） |
-| `HS_OSS_BUCKET` | **是** | — | 媒体 OSS 桶名（线上 `media-home-storage`） |
-| `HS_OSS_ENDPOINT` | **是** | — | 浏览器直传用的桶域名，形如 `https://<bucket>.oss-<region>.aliyuncs.com` |
-| `HS_OSS_API_ENDPOINT` | 否 | `https://oss-<region>.aliyuncs.com` | 服务端调用 OSS REST API 的区域级 endpoint |
-| `HS_OSS_REGION` | **是** | — | 标准地域 ID（如 `cn-chengdu`）；签名 scope 用这个；前端会换算成 `oss-cn-chengdu` 给 ali-oss |
-| `HS_OSS_ACCESS_KEY_ID` | **是** | — | RAM 用户 AccessKey ID |
-| `HS_OSS_ACCESS_KEY_SECRET` | **是** | — | RAM 用户 AccessKey Secret |
-| `HS_CDN_AUTH_KEY` | **是** | — | 媒体域 Type A 鉴权 Key，必须与 ESA 边缘函数里的 `PRIVATE_KEY` 一致；换它要两边一起改 |
-| `HS_MEDIA_HOST` | 否 | `media-home-storage.beargod.cool` | 拼媒体签名 URL 的域名 |
-| `HS_WEB_ORIGIN` | 否 | `https://hs.beargod.cool` | API CORS 白名单（精确 Origin、不带结尾斜杠）；换前端域名时改这里 |
-| `HS_STS_ROLE_ARN` | 否 | 未设置 | 分片上传角色 ARN；**留空字符串会被当成已配置**，不需要时删除整行 |
-| `HS_STS_ENDPOINT` | 否 | `https://sts.aliyuncs.com` | STS 区域/全局 endpoint |
-| `HS_STS_SESSION_NAME` | 否 | `home-storage` | STS 会话名 |
-| `RUST_LOG` | 否 | `info` | tracing 日志级别（`debug` 可排查签名/请求） |
+| 变量 | 必填 | 作用 / 易错点 |
+|---|---|---|
+| `HS_OSS_ACCESS_KEY_ID` | **是** | RAM 用户 AccessKey ID |
+| `HS_OSS_ACCESS_KEY_SECRET` | **是** | RAM 用户 AccessKey Secret |
+| `HS_CDN_AUTH_KEY` | **是** | 媒体域 Type A 鉴权 Key，必须与 ESA 边缘函数里的 `PRIVATE_KEY` 一致；换它要两边一起改 |
 
-模板里带 `=空值` 的密钥项在启动时会被判定缺失并退出；6 个必填变量是上面标 **是** 的那几项（另加启动时的可选 STS 陷阱说明见上）。
-可选变量只有**完全未设置**时才回退默认值：写成 `HS_WEB_ORIGIN=`、`HS_OSS_API_ENDPOINT=` 这类空串会得到空值而不是默认值
-（`HS_WEB_ORIGIN` 为空会让所有浏览器跨源请求匹配不到 CORS）。
+这三项缺失或为空会在启动 / `config check` 时一次性列出并退出；其它非敏感配置都从配置文件读取。
 
-### 4.2 Compose 变量（`/opt/home-storage/.env`）
+### 4.4 Compose 变量（`/opt/home-storage/.env`）
 
 ```bash
 cat > /opt/home-storage/.env <<'EOF'
@@ -261,14 +304,14 @@ chmod 600 /opt/home-storage/.env
 | `HS_IMAGE` | 必填；ACR 镜像完整地址（当前 tag 为 `latest`） |
 | `HS_HOST_DATA_DIR` | 宿主数据目录挂到容器 `/var/lib/home-storage`，即 `/data/home-storage` |
 
-### 4.3 前端构建变量
+### 4.5 前端构建变量
 
 - `VITE_API_BASE=https://hs-api.beargod.cool`：**构建时**注入前端产物（`npm run build` 时传入），不是服务端环境变量。
   本地开发留空走 Vite `/api` 代理；详见 [frontend-oss-esa.md](frontend-oss-esa.md)。
 
-### 4.4 测试与验收脚本变量
+### 4.6 测试与验收脚本变量
 
-- `HS_TEST_OSS=1 cargo test -- --ignored`：真桶无害连通测试（需要 `HS_OSS_BUCKET`、`HS_OSS_REGION`、`HS_OSS_ACCESS_KEY_ID`、`HS_OSS_ACCESS_KEY_SECRET`）
+- `HS_TEST_OSS=1 HS_TEST_CONFIG=/opt/home-storage/deploy/home-storage.toml cargo test -- --ignored`：真桶无害连通测试（需要有效配置文件与 `HS_OSS_ACCESS_KEY_ID`、`HS_OSS_ACCESS_KEY_SECRET` 环境变量；`HS_TEST_CONFIG` 不设时用默认配置路径）
 - `CDN_AUTH_KEY=<HS_CDN_AUTH_KEY> python3 scripts/verify_media_domain.py check --object probes/cdn-probe.jpg`：媒体域验收（可选 `CDN_MEDIA_HOST`、`CDN_TEST_OBJECT`、`CDN_AUTH_TTL`）
 
 ## 5. 宿主机反向代理与 HTTPS（由宿主机决定）
@@ -295,6 +338,7 @@ curl -sS https://hs-api.beargod.cool/api/healthz
 cd /opt/home-storage
 docker login --username=<ACR登录名> <ACR实例域名>
 docker compose pull
+docker compose run --rm app config check
 docker compose up -d
 docker compose ps
 docker compose logs --tail=50 app
@@ -304,6 +348,7 @@ curl -sS https://hs-api.beargod.cool/api/healthz
 
 期望：
 
+- `docker compose run --rm app config check` 输出“配置检查通过”
 - `docker compose ps` 只有 `app` 容器（`healthy` 或 `health: starting`）
 - 两个 healthz 都返回 `{"ok":true}`（公网地址需先完成第 5 节的宿主机反向代理对接）
 
@@ -331,7 +376,7 @@ curl -sS -i -X OPTIONS https://hs-api.beargod.cool/api/auth/login \
 
 # 真实桶无害连通测试（在仓库目录）
 set -a; . /opt/home-storage/deploy/home-storage.env; set +a
-HS_TEST_OSS=1 cargo test --locked -- --ignored
+HS_TEST_OSS=1 HS_TEST_CONFIG=/opt/home-storage/deploy/home-storage.toml cargo test --locked -- --ignored
 
 # 备份
 cd /opt/home-storage

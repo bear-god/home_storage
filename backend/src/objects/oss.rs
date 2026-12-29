@@ -398,7 +398,8 @@ mod tests {
         );
     }
 
-    /// 连真桶的验证。**默认跳过**，需要 `HS_TEST_OSS=1` 与真实凭据。
+    /// 连真桶的验证。**默认跳过**，需要 `HS_TEST_OSS=1`、真实凭据，
+    /// 以及配置文件（默认 `/etc/home-storage/config.toml`，可用 `HS_TEST_CONFIG` 指定）。
     ///
     /// 刻意只做「无害」的操作：head 一个不存在的 key、delete 一个不存在的 key、
     /// 列举一个前缀。签名错会立刻拿到 403，而桶里的数据一条都不会被动到。
@@ -408,13 +409,17 @@ mod tests {
         if std::env::var("HS_TEST_OSS").unwrap_or_default() != "1" {
             return;
         }
+        let config_path = std::env::var("HS_TEST_CONFIG")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| std::path::PathBuf::from(crate::config::DEFAULT_CONFIG_PATH));
+        let config = crate::config::load_app_config(&config_path, &Default::default())
+            .expect("需要有效配置文件与 OSS 相关环境变量");
         let store = OssStore::new(
-            std::env::var("HS_OSS_API_ENDPOINT")
-                .unwrap_or_else(|_| "https://oss-cn-chengdu.aliyuncs.com".to_owned()),
-            std::env::var("HS_OSS_BUCKET").expect("需要 HS_OSS_BUCKET"),
-            std::env::var("HS_OSS_REGION").expect("需要 HS_OSS_REGION"),
-            std::env::var("HS_OSS_ACCESS_KEY_ID").expect("需要 HS_OSS_ACCESS_KEY_ID"),
-            std::env::var("HS_OSS_ACCESS_KEY_SECRET").expect("需要 HS_OSS_ACCESS_KEY_SECRET"),
+            &config.oss.api_endpoint,
+            &config.oss.bucket,
+            &config.oss.region,
+            &config.secrets.access_key_id,
+            &config.secrets.access_key_secret,
         )
         .expect("构造客户端");
 

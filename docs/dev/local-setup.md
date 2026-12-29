@@ -12,48 +12,48 @@
 
 ## 后端
 
-### 1. 环境变量
+### 1. 配置文件与密钥
 
-服务启动时会校验配置，缺任何一项都会**明确报错退出**（不会跑到一半才 500）。
+非敏感配置来自 TOML 配置文件（默认位置 `/etc/home-storage/config.toml`，本地用 `--config` 指定）。先生成一份默认配置：
 
 ```bash
-export HS_OSS_BUCKET=dev-bucket
-export HS_OSS_ENDPOINT=https://dev-bucket.oss-cn-chengdu.aliyuncs.com
-export HS_OSS_REGION=cn-chengdu
+cargo run -- config init --config ./home-storage.toml
+```
+
+默认配置已含 OSS 桶、endpoint、媒体域名与 CORS Origin 的默认值；完整字段说明见 `deploy/home-storage.toml.example`。易变的运行参数可用命令行覆盖，优先于配置文件：
+
+| 命令行参数 | 覆盖的配置项 | 默认值 |
+|---|---|---|
+| `--bind <ADDR>` | `[server].bind` | `0.0.0.0:8080` |
+| `--data-dir <DIR>` | `[server].data_dir` | `data` |
+| `--log-level <LEVEL>` | `[server].log_level` | `info` |
+
+敏感信息只从环境变量读取，本地填**哨兵值**即可让进程起来（真正调用 OSS 时会失败）：
+
+```bash
 export HS_OSS_ACCESS_KEY_ID=LTAIEXAMPLE
 export HS_OSS_ACCESS_KEY_SECRET=example
 export HS_CDN_AUTH_KEY=example
 ```
 
-这些是**哨兵值**：够让进程起来、健康检查能过，但真正调用 OSS 时会失败。
-想打通上传链路，需要换成真桶与真凭据；`HS_OSS_API_ENDPOINT` 可选，默认由 `HS_OSS_REGION` 推导为 `https://oss-<region>.aliyuncs.com`。
+### 2. 校验并起服务
 
-可选变量：
-
-| 变量 | 默认 | 作用 |
-|---|---|---|
-| `HS_BIND` | `0.0.0.0:8080` | 监听地址 |
-| `HS_DATA_DIR` | `./data` | SQLite 与临时文件所在目录 |
-| `HS_MEDIA_HOST` | `media-home-storage.beargod.cool` | 拼 CDN 签名 URL 用 |
-| `HS_WEB_ORIGIN` | `https://hs.beargod.cool` | 后端 CORS 允许的前端 Origin（生产跨源用；本地 Vite 代理同源，不需要改） |
-| `HS_STS_ROLE_ARN` | 未设置 | 不设置则 >100 MiB 的分片上传不可用；不要留空字符串（会被当成已配置） |
-| `RUST_LOG` | `info` | 日志级别 |
-
-### 2. 起服务
+配置缺失或字段非法时会一次性报错退出（不会跑到一半才 500）。起服务前可以先检查：
 
 ```bash
-cargo run
+cargo run -- --config ./home-storage.toml config check
+cargo run -- --config ./home-storage.toml
 curl -sS http://127.0.0.1:8080/api/healthz   # {"ok":true}
 ```
 
-首次启动会在 `HS_DATA_DIR` 下建库并跑迁移。
+首次启动会在配置的 `data_dir` 下建库并跑迁移。
 
 ### 3. 建管理员
 
 库里一个成员都没有时，登录页进不去。用子命令建：
 
 ```bash
-cargo run -- admin create --username me --password-stdin
+cargo run -- --config ./home-storage.toml admin create --username me --password-stdin
 ```
 
 密码从 **stdin** 读（不进 shell 历史、不进进程列表）。已有成员时命令会拒绝执行。
@@ -67,10 +67,10 @@ cargo test
 真桶用例是 `#[ignore]` 的：
 
 ```bash
-HS_TEST_OSS=1 cargo test -- --ignored
+HS_TEST_OSS=1 HS_TEST_CONFIG=./home-storage.toml cargo test -- --ignored
 ```
 
-它只做无害操作，不会改动桶里的数据。
+它需要有效的配置文件与真实 OSS 密钥环境变量，只做无害操作，不会改动桶里的数据。
 
 ## 前端
 
@@ -110,4 +110,4 @@ npm run build       # 产物在 dist/
 
 **前端 `npm ci` 报错**：`ali-oss` 是被维护者放下的包（最后发布于 2025-05），我们对它的依赖被压在一层最小接口后面（`web/src/uploads/uploader.ts`）。
 
-**数据库想重置**：停服务，删掉 `HS_DATA_DIR/home_storage.db*`，重启即重建。
+**数据库想重置**：停服务，删掉配置 `data_dir`（默认 `./data`）下的 `home_storage.db*`，重启即重建。

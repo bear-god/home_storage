@@ -20,17 +20,16 @@ jobs:
       - run: cargo test --all
       - name: 冒烟测试（真的把进程起来再问它）
         env:
-          # 进程启动时会校验配置；这里给的是哨兵值，不连任何真实服务。
-          HS_OSS_BUCKET: test-bucket
-          HS_OSS_ENDPOINT: https://test-bucket.oss-cn-chengdu.aliyuncs.com
-          HS_OSS_REGION: cn-chengdu
+          # 配置文件由 CLI 生成；密钥用哨兵值，不连任何真实服务。
           HS_OSS_ACCESS_KEY_ID: LTAITESTSENTINEL
           HS_OSS_ACCESS_KEY_SECRET: test-secret
           HS_CDN_AUTH_KEY: test-cdn-key
-          HS_DATA_DIR: ${{ runner.temp }}/home-storage-data
         run: |
           # 单测只能证明 handler 逻辑对，证明不了二进制能起。
-          cargo run --quiet --bin home_storage &
+          CONFIG="$RUNNER_TEMP/home-storage.toml"
+          cargo run --quiet --bin home_storage -- config init --config "$CONFIG" --force
+          cargo run --quiet --bin home_storage -- --config "$CONFIG" config check
+          cargo run --quiet --bin home_storage -- --config "$CONFIG" --data-dir "$RUNNER_TEMP/home-storage-data" &
           for _ in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:8080/api/healthz | grep -q '"ok":true'; then
               echo "healthz OK"
