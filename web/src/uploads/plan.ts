@@ -69,7 +69,9 @@ export function aggregateProgress(items: ProgressInput[]): {
  * 按扩展名兜底猜一个。猜不出来就返回空串，让后端给出明确拒绝。
  */
 export function guessContentType(fileName: string, declared: string): string {
-  if (declared) return declared
+  const normalized = declared.trim().toLowerCase()
+  if (normalized === 'image/jpg' || normalized === 'image/pjpeg') return 'image/jpeg'
+  if (normalized) return normalized
   const extension = fileName.slice(fileName.lastIndexOf('.') + 1).toLowerCase()
   switch (extension) {
     case 'jpg':

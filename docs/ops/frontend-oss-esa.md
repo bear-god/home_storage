@@ -22,8 +22,9 @@ VITE_API_BASE=https://hs-api.beargod.cool npm run build
 - `index.html`（入口，文件名固定，不应被长期缓存）
 - `assets/index-<hash>.js`、`assets/index-<hash>.css`、`assets/aliyun-oss-sdk-<hash>.js`（文件名带内容哈希，可长期缓存）
 
-当前前端没有客户端路由（单页切换由组件状态完成），所以静态站点只需要能返回 `/` 与 `assets/*`；
-静态页面把 404 也指向 `index.html` 是为了兜底直接访问未知路径。
+当前前端使用 hash 路由（`#/timeline`、`#/trash`、`#/uploads`、`#/members`、`#/settings`），
+浏览器仍然只会请求 `/` 与 `assets/*`，因此静态站点不需要额外配置 SPA 路径重写；
+把 404 也指向 `index.html` 仍可作为兜底。
 
 ## 2. 创建 OSS Web 桶
 

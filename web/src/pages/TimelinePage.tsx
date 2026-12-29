@@ -1,408 +1,374 @@
-import { useMemo, useState } from 'react'
-import {
-  batchDeleteFiles,
-  deleteFile,
-  purgeFile,
-  restoreFile,
-} from '../api/client'
-import type { FileItem, Member } from '../api/types'
-import { formatDay, formatDuration, groupByMonth, sortTimestamp } from '../timeline/group'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { MouseEvent } from 'react'
+import { CheckSquare, Images, RefreshCw, Trash2, UploadCloud } from 'lucide-react'
+import { batchDeleteFiles, deleteFile } from '../api/client'
+import type { Member, Stats } from '../api/types'
+import { ConfirmDialog } from '../components/ConfirmDialog'
+import { EmptyState } from '../components/EmptyState'
+import { MediaCard } from '../components/MediaCard'
+import { Spinner } from '../components/Spinner'
+import { useToast } from '../components/Toast'
+import { ViewerDialog } from '../components/ViewerDialog'
+import { groupByMonth } from '../timeline/group'
 import { useTimeline } from '../timeline/useTimeline'
+import { formatBytes } from '../utils/format'
 
 interface Props {
   member: Member
-  onChanged?: () => void
+  stats: Stats | null
+  version: number
+  onChanged: () => void
+  onUploadClick: () => void
 }
 
-function isVideo(file: FileItem): boolean {
-  return file.content_type.startsWith('video/')
-}
+const SKELETON_ASPECTS = [
+  'aspect-[3/4]',
+  'aspect-square',
+  'aspect-[4/5]',
+  'aspect-[4/3]',
+  'aspect-[2/3]',
+  'aspect-[5/4]',
+]
 
-/** 卡片用的预览图：视频优先封面，图片优先缩略图。 */
-function previewUrl(file: FileItem): string | null {
-  return isVideo(file)
-    ? (file.cover_url ?? file.thumb_url ?? file.url)
-    : (file.thumb_url ?? file.url)
-}
+export default function TimelinePage({
+  member,
+  stats,
+  version,
+  onChanged,
+  onUploadClick,
+}: Props) {
+  const toast = useToast()
+  const timeline = useTimeline(false, version)
+  const groups = useMemo(() => groupByMonth(timeline.items), [timeline.items])
+  const indexById = useMemo(
+    () => new Map(timeline.items.map((item, index) => [item.id, index])),
+    [timeline.items],
+  )
 
-function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
-  const units = ['B', 'KB', 'MB', 'GB', 'TB']
-  const index = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)))
-  return `${(bytes / 1024 ** index).toFixed(index === 0 ? 0 : 1)} ${units[index]}`
-}
-
-export default function TimelinePage({ member, onChanged }: Props) {
-  const [deleted, setDeleted] = useState(false)
   const [selecting, setSelecting] = useState(false)
   const [selection, setSelection] = useState<Set<string>>(new Set())
-  const [openId, setOpenId] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
-  const [message, setMessage] = useState<string | null>(null)
+  const lastSelectedId = useRef<string | null>(null)
+  const [pendingDelete, setPendingDelete] = useState<string[] | null>(null)
+  const [viewingId, setViewingId] = useState<string | null>(null)
 
-  const timeline = useTimeline(deleted)
-  const groups = useMemo(() => groupByMonth(timeline.items), [timeline.items])
-  const open = timeline.items.find((item) => item.id === openId) ?? null
+  const viewingIndex = viewingId !== null ? (indexById.get(viewingId) ?? -1) : -1
 
-  function switchMode(next: boolean) {
-    if (next === deleted) return
-    setDeleted(next)
+  useEffect(() => {
+    if (
+      viewingId !== null &&
+      !timeline.loading &&
+      !timeline.items.some((item) => item.id === viewingId)
+    ) {
+      setViewingId(null)
+    }
+  }, [viewingId, timeline.loading, timeline.items])
+
+  const exitSelection = useCallback(() => {
     setSelecting(false)
     setSelection(new Set())
-    setOpenId(null)
-    setMessage(null)
-  }
+    lastSelectedId.current = null
+  }, [])
 
-  function toggleSelect(id: string) {
-    setSelection((prev) => {
-      const next = new Set(prev)
-      if (next.has(id)) next.delete(id)
-      else next.add(id)
-      return next
-    })
-  }
+  const toggleSelect = useCallback(
+    (id: string, range: boolean) => {
+      const items = timeline.items
+      const currentIndex = items.findIndex((item) => item.id === id)
+      setSelection((prev) => {
+        const next = new Set(prev)
+        const anchorId = lastSelectedId.current
+        if (range && anchorId) {
+          const anchorIndex = items.findIndex((item) => item.id === anchorId)
+          if (anchorIndex !== -1 && currentIndex !== -1) {
+            const start = Math.min(anchorIndex, currentIndex)
+            const end = Math.max(anchorIndex, currentIndex)
+            for (let i = start; i <= end; i += 1) next.add(items[i].id)
+            return next
+          }
+        }
+        if (next.has(id)) next.delete(id)
+        else next.add(id)
+        return next
+      })
+      if (!range) lastSelectedId.current = id
+    },
+    [timeline.items],
+  )
 
-  async function run(action: () => Promise<unknown>, done: string) {
-    setBusy(true)
-    setMessage(null)
-    try {
-      await action()
-      setMessage(done)
-      setSelecting(false)
+  const allSelected =
+    timeline.items.length > 0 && selection.size >= timeline.items.length
+
+  const toggleSelectAll = useCallback(() => {
+    if (allSelected) {
       setSelection(new Set())
-      setOpenId(null)
-      timeline.reload()
-      onChanged?.()
-    } catch (cause: unknown) {
-      setMessage(cause instanceof Error ? cause.message : '操作失败')
-    } finally {
-      setBusy(false)
+    } else {
+      setSelection(new Set(timeline.items.map((item) => item.id)))
     }
-  }
+  }, [allSelected, timeline.items])
 
-  function onCardClick(file: FileItem) {
-    if (selecting) {
-      toggleSelect(file.id)
+  const requestDelete = useCallback((ids: string[]) => {
+    if (ids.length === 0) return
+    setPendingDelete(ids)
+  }, [])
+
+  const confirmDelete = useCallback(async () => {
+    const ids = pendingDelete
+    if (!ids) return
+    const single = ids.length === 1
+    try {
+      let succeeded: string[]
+      if (single) {
+        await deleteFile(ids[0])
+        succeeded = ids
+      } else {
+        const result = await batchDeleteFiles(ids)
+        succeeded = ids.filter((id) => !result.failed.includes(id))
+        if (succeeded.length === 0) {
+          throw new Error('选中的内容都没能移入回收站，请稍后重试')
+        }
+      }
+      timeline.removeLocal(succeeded)
+      setPendingDelete(null)
+      exitSelection()
+      if (viewingId !== null && succeeded.includes(viewingId)) {
+        setViewingId(null)
+      }
+      if (single) {
+        toast.success('已移入回收站', '30 天内可以恢复')
+      } else if (succeeded.length === ids.length) {
+        toast.success(
+          `已移入回收站 ${succeeded.length} 项`,
+          '30 天内可以恢复',
+        )
+      } else {
+        toast.info(
+          `已移入回收站 ${succeeded.length} 项`,
+          `有 ${ids.length - succeeded.length} 项没能移入回收站`,
+        )
+      }
+      onChanged()
+    } catch (cause) {
+      throw cause
+    }
+  }, [exitSelection, onChanged, pendingDelete, timeline, toast, viewingId])
+
+  // 接近底部时自动加载下一页；「加载更多」按钮作为无 IntersectionObserver 时的后备。
+  const sentinelRef = useRef<HTMLDivElement>(null)
+  const { hasMore, loading, loadingMore, loadMore, items } = timeline
+  useEffect(() => {
+    const node = sentinelRef.current
+    if (!node || !hasMore || loading || typeof IntersectionObserver === 'undefined') {
       return
     }
-    setOpenId(file.id)
-  }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) loadMore()
+      },
+      { rootMargin: '600px 0px' },
+    )
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [hasMore, loading, loadMore, items.length])
 
-  const selectedIds = [...selection]
-
-  return (
-    <section className="space-y-4">
-      <header className="flex flex-wrap items-center justify-between gap-2">
-        <div className="inline-flex overflow-hidden rounded-lg border border-slate-300 text-sm">
-          <button
-            type="button"
-            onClick={() => switchMode(false)}
-            className={`px-3 py-1.5 ${deleted ? 'bg-white text-slate-600' : 'bg-slate-900 text-white'}`}
-          >
-            时间线
-          </button>
-          <button
-            type="button"
-            onClick={() => switchMode(true)}
-            className={`px-3 py-1.5 ${deleted ? 'bg-slate-900 text-white' : 'bg-white text-slate-600'}`}
-          >
-            回收站
-          </button>
-        </div>
-
-        {selecting ? (
-          <div className="flex items-center gap-2 text-sm">
-            <span className="text-slate-600">已选 {selectedIds.length} 项</span>
-            {deleted ? (
-              <button
-                type="button"
-                disabled={busy || selectedIds.length === 0}
-                onClick={() =>
-                  void run(async () => {
-                    for (const id of selectedIds) await restoreFile(id)
-                  }, '已恢复')
-                }
-                className="rounded-lg border border-slate-300 px-3 py-1.5 text-slate-700 disabled:opacity-50"
-              >
-                恢复
-              </button>
-            ) : (
-              <button
-                type="button"
-                disabled={busy || selectedIds.length === 0}
-                onClick={() =>
-                  void run(
-                    () => batchDeleteFiles(selectedIds),
-                    `已移入回收站 ${selectedIds.length} 项`,
-                  )
-                }
-                className="rounded-lg bg-red-600 px-3 py-1.5 text-white disabled:opacity-50"
-              >
-                移入回收站
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => {
-                setSelecting(false)
-                setSelection(new Set())
-              }}
-              className="rounded-lg border border-slate-200 px-3 py-1.5 text-slate-500"
-            >
-              取消
-            </button>
-          </div>
-        ) : timeline.items.length > 0 ? (
-          <button
-            type="button"
-            onClick={() => setSelecting(true)}
-            className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-700"
-          >
-            多选
-          </button>
-        ) : null}
-      </header>
-
-      {message ? (
-        <p role="status" className="rounded-lg bg-slate-100 px-3 py-2 text-sm text-slate-700">
-          {message}
-        </p>
-      ) : null}
-
-      {timeline.error ? (
-        <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">
-          {timeline.error}
-        </p>
-      ) : null}
-
-      {groups.map((group) => (
-        <div key={group.key} className="space-y-2">
-          <h3 className="text-sm font-medium text-slate-500">{group.label}</h3>
-          {/* 瀑布流用 CSS 多列实现：保持原比例，不做裁切（#7 的选择）。 */}
-          <div className="columns-2 gap-3 sm:columns-3 lg:columns-4">
-            {group.items.map((file) => {
-              const preview = previewUrl(file)
-              const duration = formatDuration(file.duration_ms)
-              const selected = selection.has(file.id)
-              return (
-                <button
-                  key={file.id}
-                  type="button"
-                  onClick={() => onCardClick(file)}
-                  style={{
-                    aspectRatio:
-                      file.width && file.height
-                        ? `${file.width} / ${file.height}`
-                        : undefined,
-                  }}
-                  className={`relative mb-3 block w-full break-inside-avoid overflow-hidden rounded-xl bg-slate-100 ${
-                    selected ? 'ring-4 ring-inset ring-sky-500' : ''
-                  }`}
-                >
-                  {preview ? (
-                    <img
-                      src={preview}
-                      alt={file.original_name}
-                      loading="lazy"
-                      className="w-full"
-                    />
-                  ) : (
-                    <span className="flex h-full w-full items-center justify-center p-2 text-xs text-slate-500">
-                      {file.original_name}
-                    </span>
-                  )}
-
-                  {isVideo(file) ? (
-                    <>
-                      <span className="pointer-events-none absolute inset-0 flex items-center justify-center text-2xl text-white/90 drop-shadow">
-                        ▶
-                      </span>
-                      <span className="pointer-events-none absolute bottom-1 right-1 rounded bg-black/70 px-1.5 py-0.5 text-xs text-white">
-                        {duration ?? '视频'}
-                      </span>
-                    </>
-                  ) : null}
-
-                  {selected ? (
-                    <span className="absolute left-1 top-1 flex h-5 w-5 items-center justify-center rounded-full bg-sky-500 text-xs text-white">
-                      ✓
-                    </span>
-                  ) : null}
-                </button>
-              )
-            })}
-          </div>
-        </div>
-      ))}
-
-      {timeline.loading ? (
-        <p className="py-6 text-center text-sm text-slate-500">正在加载…</p>
-      ) : null}
-
-      {!timeline.loading && timeline.items.length === 0 ? (
-        <p className="py-10 text-center text-sm text-slate-500">
-          {deleted ? '回收站是空的' : '还没有照片或视频，去「上传」标签页传一些吧'}
-        </p>
-      ) : null}
-
-      {timeline.hasMore && !timeline.loading ? (
-        <div className="flex justify-center py-4">
-          <button
-            type="button"
-            onClick={timeline.loadMore}
-            className="rounded-lg border border-slate-300 px-4 py-2 text-sm text-slate-700"
-          >
-            加载更多
-          </button>
-        </div>
-      ) : null}
-
-      {open ? (
-        <DetailOverlay
-          file={open}
-          isAdmin={member.is_admin}
-          busy={busy}
-          onClose={() => setOpenId(null)}
-          onDelete={() =>
-            void run(() => deleteFile(open.id), '已移入回收站')
-          }
-          onRestore={() => void run(() => restoreFile(open.id), '已恢复')}
-          onPurge={() => void run(() => purgeFile(open.id), '已彻底删除')}
-          deleted={deleted}
-        />
-      ) : null}
-    </section>
-  )
-}
-
-interface OverlayProps {
-  file: FileItem
-  isAdmin: boolean
-  busy: boolean
-  deleted: boolean
-  onClose: () => void
-  onDelete: () => void
-  onRestore: () => void
-  onPurge: () => void
-}
-
-function DetailOverlay({
-  file,
-  isAdmin,
-  busy,
-  deleted,
-  onClose,
-  onDelete,
-  onRestore,
-  onPurge,
-}: OverlayProps) {
-  const [playbackFailed, setPlaybackFailed] = useState(false)
-  const video = isVideo(file)
-  const timestamp = sortTimestamp(file)
+  const singleDeleteName =
+    pendingDelete?.length === 1
+      ? timeline.items.find((item) => item.id === pendingDelete[0])?.original_name
+      : null
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-black/80 p-4">
-      <div className="flex items-center justify-between text-white">
-        <p className="truncate pr-4 text-sm">{file.original_name}</p>
-        <button type="button" onClick={onClose} className="rounded px-2 py-1 text-sm">
-          关闭
-        </button>
-      </div>
-
-      <div className="flex flex-1 items-center justify-center overflow-hidden py-4">
-        {video ? (
-          playbackFailed ? (
-            <div className="space-y-2 text-center text-white">
-              {file.cover_url ? (
-                <img
-                  src={file.cover_url}
-                  alt={file.original_name}
-                  className="max-h-[60vh] rounded-lg"
-                />
-              ) : null}
-              <p className="text-sm">这个视频无法在浏览器里播放。</p>
-              {file.url ? (
-                <a href={file.url} className="text-sm underline" download>
-                  下载原文件
-                </a>
-              ) : null}
-            </div>
-          ) : (
-            <video
-              src={file.url ?? undefined}
-              controls
-              playsInline
-              autoPlay
-              onError={() => setPlaybackFailed(true)}
-              className="max-h-[80vh] w-full rounded-lg"
-            />
-          )
-        ) : (file.thumb_1280_url ?? file.url) ? (
-          <img
-            src={file.thumb_1280_url ?? file.url ?? ''}
-            alt={file.original_name}
-            className="max-h-[80vh] w-auto rounded-lg"
-          />
-        ) : (
-          <p className="text-sm text-white">{file.original_name}</p>
-        )}
-      </div>
-
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-white/95 px-4 py-3 text-sm">
-        <div className="space-y-0.5 text-slate-600">
-          <p>
-            {formatDay(timestamp)} · {formatBytes(file.size_bytes)} ·{' '}
-            {file.uploaded_by.username}
+    <div className={selecting ? 'pb-24 lg:pb-16' : undefined}>
+      <header className="mb-5 flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight text-ink">时间线</h1>
+          <p className="mt-1 text-sm text-ink-muted">
+            {stats
+              ? `共 ${stats.files} 个照片和视频 · ${formatBytes(stats.total_bytes)}`
+              : '正在加载…'}
           </p>
-          {formatDuration(file.duration_ms) ? (
-            <p>时长 {formatDuration(file.duration_ms)}</p>
-          ) : null}
         </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {file.url ? (
-            <a
-              href={file.url}
-              download
-              className="rounded-lg border border-slate-300 px-3 py-1.5 text-slate-700"
-            >
-              下载
-            </a>
-          ) : null}
-
-          {deleted ? (
+        <div className="flex items-center gap-2">
+          {selecting ? (
+            <button type="button" className="btn btn-secondary" onClick={exitSelection}>
+              完成
+            </button>
+          ) : (
             <>
               <button
                 type="button"
-                disabled={busy}
-                onClick={onRestore}
-                className="rounded-lg border border-slate-300 px-3 py-1.5 text-slate-700 disabled:opacity-50"
+                className="btn btn-secondary"
+                onClick={() => setSelecting(true)}
+                disabled={timeline.items.length === 0}
               >
-                恢复
+                <CheckSquare aria-hidden="true" className="size-4" />
+                多选
               </button>
-              {isAdmin ? (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={onPurge}
-                  className="rounded-lg bg-red-600 px-3 py-1.5 text-white disabled:opacity-50"
-                >
-                  彻底删除
-                </button>
-              ) : null}
+              <button type="button" className="btn btn-primary" onClick={onUploadClick}>
+                <UploadCloud aria-hidden="true" className="size-4" />
+                上传
+              </button>
             </>
-          ) : (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={onDelete}
-              className="rounded-lg bg-red-600 px-3 py-1.5 text-white disabled:opacity-50"
-            >
-              删除
-            </button>
           )}
         </div>
-      </div>
+      </header>
+
+      {timeline.error ? (
+        <div
+          role="alert"
+          className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-danger-soft px-3 py-2.5 text-sm text-danger-soft-ink"
+        >
+          <span>{timeline.error}</span>
+          <button
+            type="button"
+            className="btn btn-sm btn-secondary"
+            onClick={timeline.retry}
+          >
+            <RefreshCw aria-hidden="true" className="size-3.5" />
+            重试
+          </button>
+        </div>
+      ) : null}
+
+      {loading ? (
+        <div aria-busy="true">
+          <p className="visually-hidden">正在加载照片和视频</p>
+          <div className="columns-2 gap-2.5 sm:columns-3 lg:columns-4 xl:columns-5">
+            {Array.from({ length: 12 }, (_, index) => (
+              <div
+                key={index}
+                aria-hidden="true"
+                className={`mb-2.5 break-inside-avoid rounded-xl bg-surface-2 ${
+                  SKELETON_ASPECTS[index % SKELETON_ASPECTS.length]
+                } animate-pulse`}
+              />
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+      {!loading && !timeline.error && timeline.items.length === 0 ? (
+        <EmptyState
+          icon={Images}
+          title="还没有照片或视频"
+          description="上传第一张照片或视频，把家里的美好时刻留在这里。"
+          action={
+            <button type="button" className="btn btn-primary" onClick={onUploadClick}>
+              <UploadCloud aria-hidden="true" className="size-4" />
+              上传照片或视频
+            </button>
+          }
+        />
+      ) : null}
+
+      {!loading && timeline.items.length > 0 ? (
+        <div className="space-y-4">
+          {groups.map((group) => (
+            <section key={group.key} className="space-y-1">
+              <div className="sticky top-14 z-20 -mx-1 flex items-center justify-between gap-2 bg-canvas/90 px-1 py-2 backdrop-blur-md lg:top-0">
+                <h2 className="text-sm font-semibold text-ink-muted">{group.label}</h2>
+                <span className="text-xs text-ink-subtle">{group.items.length} 项</span>
+              </div>
+              <div className="columns-2 gap-2.5 sm:columns-3 lg:columns-4 xl:columns-5">
+                {group.items.map((file) => (
+                  <MediaCard
+                    key={file.id}
+                    file={file}
+                    index={indexById.get(file.id) ?? 0}
+                    selecting={selecting}
+                    selected={selection.has(file.id)}
+                    onOpen={() => setViewingId(file.id)}
+                    onToggle={(event: MouseEvent) =>
+                      toggleSelect(file.id, event.shiftKey)
+                    }
+                  />
+                ))}
+              </div>
+            </section>
+          ))}
+
+          {hasMore ? (
+            <div className="flex flex-col items-center gap-2 py-3">
+              <div ref={sentinelRef} aria-hidden="true" className="h-1 w-full" />
+              <button
+                type="button"
+                onClick={loadMore}
+                disabled={loadingMore}
+                className="btn btn-secondary"
+              >
+                {loadingMore ? <Spinner /> : null}
+                {loadingMore ? '正在加载…' : '加载更多'}
+              </button>
+            </div>
+          ) : (
+            <p className="py-4 text-center text-xs text-ink-subtle">没有更多了</p>
+          )}
+        </div>
+      ) : null}
+
+      {selecting ? (
+        <div
+          role="toolbar"
+          aria-label="多选操作"
+          className="fixed inset-x-0 bottom-[calc(5rem_+_env(safe-area-inset-bottom,0px))] z-40 mx-auto flex w-[calc(100%-1.5rem)] max-w-2xl flex-wrap items-center gap-2 rounded-2xl border border-line bg-surface/95 p-2 shadow-xl backdrop-blur-md lg:bottom-6"
+        >
+          <span className="px-2 text-sm font-medium text-ink">
+            已选 {selection.size} 项
+          </span>
+          <button
+            type="button"
+            className="btn btn-sm btn-ghost"
+            onClick={toggleSelectAll}
+          >
+            {allSelected ? '取消全选' : '全选'}
+          </button>
+          <div className="ml-auto flex items-center gap-2">
+            <button type="button" className="btn btn-sm btn-secondary" onClick={exitSelection}>
+              取消选择
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm btn-danger"
+              disabled={selection.size === 0}
+              onClick={() => requestDelete([...selection])}
+            >
+              <Trash2 aria-hidden="true" className="size-3.5" />
+              移入回收站
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      <ViewerDialog
+        open={viewingIndex >= 0}
+        items={timeline.items}
+        index={viewingIndex >= 0 ? viewingIndex : 0}
+        onIndexChange={(next) =>
+          setViewingId(timeline.items[next]?.id ?? null)
+        }
+        onClose={() => setViewingId(null)}
+        member={member}
+        mode="timeline"
+        onDelete={(file) => requestDelete([file.id])}
+        onRestore={() => undefined}
+        onPurge={() => undefined}
+      />
+
+      <ConfirmDialog
+        open={pendingDelete !== null}
+        title="移入回收站？"
+        description={
+          <>
+            <p>
+              {singleDeleteName
+                ? `「${singleDeleteName}」将移入回收站。`
+                : `选中的 ${pendingDelete?.length ?? 0} 项将移入回收站。`}
+            </p>
+            <p className="mt-1 text-ink-subtle">30 天内可以恢复。</p>
+          </>
+        }
+        confirmLabel="移入回收站"
+        tone="danger"
+        onConfirm={confirmDelete}
+        onClose={() => setPendingDelete(null)}
+      />
     </div>
   )
 }

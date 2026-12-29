@@ -77,4 +77,9 @@ describe('guessContentType', () => {
     expect(guessContentType('archive.zip', '')).toBe('')
     expect(guessContentType('noextension', '')).toBe('')
   })
+
+  it('归一化大小写、空白与 image/jpg 别名', () => {
+    expect(guessContentType('a.jpg', ' IMAGE/JPG ')).toBe('image/jpeg')
+    expect(guessContentType('a.png', 'Image/PNG')).toBe('image/png')
+  })
 })

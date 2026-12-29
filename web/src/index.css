@@ -1,15 +1,622 @@
 @import "tailwindcss";
 
+/*
+ * 语义化设计令牌。
+ *
+ * 颜色全部通过 light-dark() 跟随 color-scheme，而 color-scheme 默认跟随系统、
+ * 也可由「设置 → 外观」写入 <meta name="color-scheme"> 覆盖（见 index.html 的内联脚本
+ * 与 :root:has(...) 规则）。不支持 light-dark() 的浏览器退化为跟随系统的媒体查询。
+ */
 :root {
+  --c-canvas-light: #f4f2ec;
+  --c-surface-light: #ffffff;
+  --c-surface-2-light: #efede6;
+  --c-surface-3-light: #e4e0d7;
+  --c-ink-light: #1c1917;
+  --c-ink-muted-light: #59534c;
+  --c-ink-subtle-light: #6f6860;
+  --c-line-light: #ddd8cd;
+  --c-line-strong-light: #c4beb1;
+  --c-accent-light: #0f766e;
+  --c-accent-hover-light: #0d645d;
+  --c-accent-soft-light: #d7f0eb;
+  --c-accent-soft-ink-light: #0f5b54;
+  --c-accent-fg-light: #ffffff;
+  --c-danger-light: #b42318;
+  --c-danger-hover-light: #991b1b;
+  --c-danger-soft-light: #fee4e2;
+  --c-danger-soft-ink-light: #912018;
+  --c-danger-fg-light: #ffffff;
+  --c-success-light: #15803d;
+  --c-success-soft-light: #dcfce7;
+  --c-success-soft-ink-light: #166534;
+  --c-warn-light: #b45309;
+  --c-warn-soft-light: #fef3c7;
+  --c-warn-soft-ink-light: #92400e;
+
+  --c-canvas-dark: #0f1115;
+  --c-surface-dark: #171a21;
+  --c-surface-2-dark: #1f232c;
+  --c-surface-3-dark: #2a2f3a;
+  --c-ink-dark: #f4f1ea;
+  --c-ink-muted-dark: #b8b1a7;
+  --c-ink-subtle-dark: #8e887f;
+  --c-line-dark: #2b303b;
+  --c-line-strong-dark: #3d4452;
+  --c-accent-dark: #2dd4bf;
+  --c-accent-hover-dark: #5eead4;
+  --c-accent-soft-dark: #123b38;
+  --c-accent-soft-ink-dark: #99f6e4;
+  --c-accent-fg-dark: #042f2e;
+  --c-danger-dark: #dc2626;
+  --c-danger-hover-dark: #ef4444;
+  --c-danger-soft-dark: #3b1414;
+  --c-danger-soft-ink-dark: #fca5a5;
+  --c-danger-fg-dark: #ffffff;
+  --c-success-dark: #4ade80;
+  --c-success-soft-dark: #12301f;
+  --c-success-soft-ink-dark: #86efac;
+  --c-warn-dark: #fbbf24;
+  --c-warn-soft-dark: #3a2a10;
+  --c-warn-soft-ink-dark: #fde68a;
+
+  --c-canvas: var(--c-canvas-light);
+  --c-surface: var(--c-surface-light);
+  --c-surface-2: var(--c-surface-2-light);
+  --c-surface-3: var(--c-surface-3-light);
+  --c-ink: var(--c-ink-light);
+  --c-ink-muted: var(--c-ink-muted-light);
+  --c-ink-subtle: var(--c-ink-subtle-light);
+  --c-line: var(--c-line-light);
+  --c-line-strong: var(--c-line-strong-light);
+  --c-accent: var(--c-accent-light);
+  --c-accent-hover: var(--c-accent-hover-light);
+  --c-accent-soft: var(--c-accent-soft-light);
+  --c-accent-soft-ink: var(--c-accent-soft-ink-light);
+  --c-accent-fg: var(--c-accent-fg-light);
+  --c-danger: var(--c-danger-light);
+  --c-danger-hover: var(--c-danger-hover-light);
+  --c-danger-soft: var(--c-danger-soft-light);
+  --c-danger-soft-ink: var(--c-danger-soft-ink-light);
+  --c-danger-fg: var(--c-danger-fg-light);
+  --c-success: var(--c-success-light);
+  --c-success-soft: var(--c-success-soft-light);
+  --c-success-soft-ink: var(--c-success-soft-ink-light);
+  --c-warn: var(--c-warn-light);
+  --c-warn-soft: var(--c-warn-soft-light);
+  --c-warn-soft-ink: var(--c-warn-soft-ink-light);
+
   color-scheme: light dark;
+  --target-size: 24px;
 }
 
-body {
-  margin: 0;
-  font-family:
-    system-ui,
-    -apple-system,
-    "Segoe UI",
-    "Noto Sans SC",
-    sans-serif;
+@media (prefers-color-scheme: dark) {
+  :root {
+    --c-canvas: var(--c-canvas-dark);
+    --c-surface: var(--c-surface-dark);
+    --c-surface-2: var(--c-surface-2-dark);
+    --c-surface-3: var(--c-surface-3-dark);
+    --c-ink: var(--c-ink-dark);
+    --c-ink-muted: var(--c-ink-muted-dark);
+    --c-ink-subtle: var(--c-ink-subtle-dark);
+    --c-line: var(--c-line-dark);
+    --c-line-strong: var(--c-line-strong-dark);
+    --c-accent: var(--c-accent-dark);
+    --c-accent-hover: var(--c-accent-hover-dark);
+    --c-accent-soft: var(--c-accent-soft-dark);
+    --c-accent-soft-ink: var(--c-accent-soft-ink-dark);
+    --c-accent-fg: var(--c-accent-fg-dark);
+    --c-danger: var(--c-danger-dark);
+    --c-danger-hover: var(--c-danger-hover-dark);
+    --c-danger-soft: var(--c-danger-soft-dark);
+    --c-danger-soft-ink: var(--c-danger-soft-ink-dark);
+    --c-danger-fg: var(--c-danger-fg-dark);
+    --c-success: var(--c-success-dark);
+    --c-success-soft: var(--c-success-soft-dark);
+    --c-success-soft-ink: var(--c-success-soft-ink-dark);
+    --c-warn: var(--c-warn-dark);
+    --c-warn-soft: var(--c-warn-soft-dark);
+    --c-warn-soft-ink: var(--c-warn-soft-ink-dark);
+  }
+}
+
+/* 支持 light-dark() 时，颜色跟随 color-scheme，从而支持手动覆盖主题。 */
+@supports (color: light-dark(#fff, #000)) {
+  :root {
+    --c-canvas: light-dark(var(--c-canvas-light), var(--c-canvas-dark));
+    --c-surface: light-dark(var(--c-surface-light), var(--c-surface-dark));
+    --c-surface-2: light-dark(var(--c-surface-2-light), var(--c-surface-2-dark));
+    --c-surface-3: light-dark(var(--c-surface-3-light), var(--c-surface-3-dark));
+    --c-ink: light-dark(var(--c-ink-light), var(--c-ink-dark));
+    --c-ink-muted: light-dark(var(--c-ink-muted-light), var(--c-ink-muted-dark));
+    --c-ink-subtle: light-dark(var(--c-ink-subtle-light), var(--c-ink-subtle-dark));
+    --c-line: light-dark(var(--c-line-light), var(--c-line-dark));
+    --c-line-strong: light-dark(var(--c-line-strong-light), var(--c-line-strong-dark));
+    --c-accent: light-dark(var(--c-accent-light), var(--c-accent-dark));
+    --c-accent-hover: light-dark(var(--c-accent-hover-light), var(--c-accent-hover-dark));
+    --c-accent-soft: light-dark(var(--c-accent-soft-light), var(--c-accent-soft-dark));
+    --c-accent-soft-ink: light-dark(
+      var(--c-accent-soft-ink-light),
+      var(--c-accent-soft-ink-dark)
+    );
+    --c-accent-fg: light-dark(var(--c-accent-fg-light), var(--c-accent-fg-dark));
+    --c-danger: light-dark(var(--c-danger-light), var(--c-danger-dark));
+    --c-danger-hover: light-dark(var(--c-danger-hover-light), var(--c-danger-hover-dark));
+    --c-danger-soft: light-dark(var(--c-danger-soft-light), var(--c-danger-soft-dark));
+    --c-danger-soft-ink: light-dark(
+      var(--c-danger-soft-ink-light),
+      var(--c-danger-soft-ink-dark)
+    );
+    --c-danger-fg: light-dark(var(--c-danger-fg-light), var(--c-danger-fg-dark));
+    --c-success: light-dark(var(--c-success-light), var(--c-success-dark));
+    --c-success-soft: light-dark(var(--c-success-soft-light), var(--c-success-soft-dark));
+    --c-success-soft-ink: light-dark(
+      var(--c-success-soft-ink-light),
+      var(--c-success-soft-ink-dark)
+    );
+    --c-warn: light-dark(var(--c-warn-light), var(--c-warn-dark));
+    --c-warn-soft: light-dark(var(--c-warn-soft-light), var(--c-warn-soft-dark));
+    --c-warn-soft-ink: light-dark(
+      var(--c-warn-soft-ink-light),
+      var(--c-warn-soft-ink-dark)
+    );
+  }
+}
+
+/* 把 <meta name="color-scheme"> 的选择映射回 CSS 的 color-scheme（guidance: 手动主题）。 */
+:root:has(> head > meta[name="color-scheme"][content="light"]) {
+  color-scheme: light;
+}
+:root:has(> head > meta[name="color-scheme"][content="dark"]) {
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-canvas: var(--c-canvas);
+  --color-surface: var(--c-surface);
+  --color-surface-2: var(--c-surface-2);
+  --color-surface-3: var(--c-surface-3);
+  --color-ink: var(--c-ink);
+  --color-ink-muted: var(--c-ink-muted);
+  --color-ink-subtle: var(--c-ink-subtle);
+  --color-line: var(--c-line);
+  --color-line-strong: var(--c-line-strong);
+  --color-accent: var(--c-accent);
+  --color-accent-hover: var(--c-accent-hover);
+  --color-accent-soft: var(--c-accent-soft);
+  --color-accent-soft-ink: var(--c-accent-soft-ink);
+  --color-accent-fg: var(--c-accent-fg);
+  --color-danger: var(--c-danger);
+  --color-danger-hover: var(--c-danger-hover);
+  --color-danger-soft: var(--c-danger-soft);
+  --color-danger-soft-ink: var(--c-danger-soft-ink);
+  --color-danger-fg: var(--c-danger-fg);
+  --color-success: var(--c-success);
+  --color-success-soft: var(--c-success-soft);
+  --color-success-soft-ink: var(--c-success-soft-ink);
+  --color-warn: var(--c-warn);
+  --color-warn-soft: var(--c-warn-soft);
+  --color-warn-soft-ink: var(--c-warn-soft-ink);
+  --font-sans:
+    system-ui, -apple-system, "Segoe UI", "PingFang SC", "Hiragino Sans GB",
+    "Microsoft YaHei", "Noto Sans SC", sans-serif;
+}
+
+@media (pointer: coarse) {
+  :root {
+    --target-size: 44px;
+  }
+}
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+    scroll-padding-bottom: calc(5rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  body {
+    margin: 0;
+    min-block-size: 100dvh;
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    overflow-wrap: break-word;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    text-wrap: balance;
+  }
+
+  p,
+  li {
+    text-wrap: pretty;
+  }
+
+  img,
+  video {
+    max-inline-size: 100%;
+    block-size: auto;
+  }
+
+  :where(a, button, input, select, textarea, summary):focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background: var(--color-accent-soft);
+    color: var(--color-accent-soft-ink);
+  }
+
+  dialog {
+    color: var(--color-ink);
+  }
+
+  dialog:modal {
+    overscroll-behavior: contain;
+  }
+
+  dialog::backdrop {
+    overflow: hidden;
+    overscroll-behavior: contain;
+    background: rgb(8 8 10 / 0.58);
+    backdrop-filter: blur(3px);
+  }
+
+  :root {
+    scrollbar-color: var(--c-line-strong) transparent;
+    accent-color: var(--c-accent);
+  }
+
+  @supports not (scrollbar-color: auto) {
+    ::-webkit-scrollbar {
+      inline-size: 10px;
+      block-size: 10px;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: var(--c-line-strong);
+      border-radius: 9999px;
+    }
+    ::-webkit-scrollbar-track {
+      background: transparent;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
+@layer components {
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    min-block-size: 2.5rem;
+    border-radius: 0.75rem;
+    border: 1px solid transparent;
+    padding: 0.5rem 0.9rem;
+    font-size: 0.875rem;
+    font-weight: 500;
+    line-height: 1.25rem;
+    white-space: nowrap;
+    cursor: pointer;
+    user-select: none;
+    transition:
+      background-color 150ms ease,
+      border-color 150ms ease,
+      color 150ms ease,
+      opacity 150ms ease;
+  }
+
+  .btn:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  .btn-primary {
+    background-color: var(--color-accent);
+    color: var(--color-accent-fg);
+  }
+  .btn-primary:hover:not(:disabled) {
+    background-color: var(--color-accent-hover);
+  }
+
+  .btn-secondary {
+    background-color: var(--color-surface);
+    border-color: var(--color-line);
+    color: var(--color-ink);
+  }
+  .btn-secondary:hover:not(:disabled) {
+    background-color: var(--color-surface-2);
+  }
+
+  .btn-ghost {
+    background-color: transparent;
+    color: var(--color-ink-muted);
+  }
+  .btn-ghost:hover:not(:disabled) {
+    background-color: var(--color-surface-2);
+    color: var(--color-ink);
+  }
+
+  .btn-danger {
+    background-color: var(--color-danger);
+    color: var(--color-danger-fg);
+  }
+  .btn-danger:hover:not(:disabled) {
+    background-color: var(--color-danger-hover);
+  }
+
+  .btn-danger-ghost {
+    background-color: transparent;
+    color: var(--color-danger-soft-ink);
+  }
+  .btn-danger-ghost:hover:not(:disabled) {
+    background-color: var(--color-danger-soft);
+  }
+
+  .btn-sm {
+    min-block-size: 2rem;
+    border-radius: 0.625rem;
+    padding: 0.25rem 0.65rem;
+    font-size: 0.8125rem;
+  }
+
+  .btn-lg {
+    min-block-size: 2.75rem;
+    border-radius: 0.875rem;
+    padding: 0.625rem 1.25rem;
+    font-size: 0.9375rem;
+  }
+
+  .btn-icon {
+    min-block-size: 2.5rem;
+    min-inline-size: 2.5rem;
+    padding: 0.5rem;
+    border-radius: 0.75rem;
+  }
+
+  .input {
+    display: block;
+    inline-size: 100%;
+    min-block-size: 2.75rem;
+    border-radius: 0.75rem;
+    border: 1px solid var(--color-line-strong);
+    background-color: var(--color-surface);
+    padding: 0.55rem 0.8rem;
+    font-size: 0.9375rem;
+    color: var(--color-ink);
+    transition:
+      border-color 150ms ease,
+      box-shadow 150ms ease;
+  }
+
+  /* 隐藏 Edge / IE 在 password 输入框里的原生显示密码按钮，避免与自定义按钮重复。 */
+  .input::-ms-reveal,
+  .input::-ms-clear {
+    display: none;
+  }
+
+  .input::placeholder {
+    color: var(--color-ink-subtle);
+  }
+
+  .input:focus {
+    outline: none;
+    border-color: var(--color-accent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-accent) 22%, transparent);
+  }
+
+  .input[aria-invalid="true"] {
+    border-color: var(--color-danger);
+  }
+
+  .field-label {
+    display: block;
+    font-size: 0.875rem;
+    font-weight: 500;
+    color: var(--color-ink);
+  }
+
+  .field-hint {
+    font-size: 0.8125rem;
+    color: var(--color-ink-muted);
+  }
+
+  .field-error {
+    font-size: 0.8125rem;
+    color: var(--color-danger-soft-ink);
+  }
+
+  .card {
+    border-radius: 1rem;
+    border: 1px solid var(--color-line);
+    background-color: var(--color-surface);
+  }
+
+  .dialog {
+    inline-size: min(92dvw, 32rem);
+    max-block-size: min(88dvh, 48rem);
+    margin: auto;
+    border: 1px solid var(--color-line);
+    border-radius: 1.25rem;
+    background-color: var(--color-surface);
+    padding: 0;
+    color: var(--color-ink);
+    box-shadow: 0 24px 60px rgb(0 0 0 / 0.28);
+  }
+
+  .dialog::backdrop {
+    background: rgb(8 8 10 / 0.58);
+  }
+
+  .dialog-wide {
+    inline-size: min(96dvw, 72rem);
+  }
+
+  .dialog-viewer {
+    inline-size: min(96dvw, 84rem);
+    max-block-size: 92dvh;
+    block-size: min(92dvh, 56rem);
+    border-color: rgb(255 255 255 / 0.12);
+    background-color: #0b0c0f;
+    color: #f5f3ee;
+  }
+
+  .app-progress {
+    appearance: none;
+    border: 0 solid;
+    overflow: clip;
+    inline-size: 100%;
+    block-size: 0.375rem;
+    border-radius: 9999px;
+    background-color: var(--color-surface-3);
+  }
+  .app-progress::-webkit-progress-bar {
+    background: transparent;
+  }
+  .app-progress::-webkit-progress-value {
+    background-color: var(--color-accent);
+    border-radius: 9999px;
+    transition: inline-size 0.25s ease;
+  }
+  .app-progress::-moz-progress-bar {
+    background-color: var(--color-accent);
+    border-radius: 9999px;
+    transition: inline-size 0.25s ease;
+  }
+  .app-progress[data-tone="danger"]::-webkit-progress-value {
+    background-color: var(--color-danger);
+  }
+  .app-progress[data-tone="danger"]::-moz-progress-bar {
+    background-color: var(--color-danger);
+  }
+
+  .toast-region[popover] {
+    position: fixed;
+    inset: auto;
+    inset-block-end: calc(5.25rem + env(safe-area-inset-bottom, 0px));
+    inset-inline-end: 1rem;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    overflow: visible;
+    display: flex;
+    flex-direction: column;
+    gap: 0.625rem;
+    inline-size: min(24rem, calc(100dvw - 2rem));
+    max-block-size: calc(100dvh - 7rem);
+  }
+  .toast-region[popover]:not(:popover-open) {
+    display: none;
+  }
+  @media (min-width: 1024px) {
+    .toast-region[popover] {
+      inset-block-end: calc(1.5rem + env(safe-area-inset-bottom, 0px));
+      inset-inline-end: 1.5rem;
+    }
+  }
+
+  .toast-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.75rem;
+    border-radius: 0.875rem;
+    border: 1px solid var(--color-line);
+    background-color: var(--color-surface);
+    padding: 0.75rem 0.875rem;
+    color: var(--color-ink);
+    box-shadow: 0 12px 32px rgb(0 0 0 / 0.18);
+  }
+
+  .visually-hidden:where(:not(:focus-within, :active)) {
+    position: absolute !important;
+    clip-path: inset(50%) !important;
+    overflow: hidden !important;
+    inline-size: 1px !important;
+    block-size: 1px !important;
+    margin: -1px !important;
+    padding: 0 !important;
+    border: 0 !important;
+    white-space: nowrap !important;
+  }
+
+  .skip-link {
+    position: fixed;
+    inset-block-start: 0.75rem;
+    inset-inline-start: 0.75rem;
+    z-index: 100;
+    transform: translateY(-200%);
+    border-radius: 0.75rem;
+    background-color: var(--color-accent);
+    padding: 0.5rem 0.9rem;
+    color: var(--color-accent-fg);
+    font-size: 0.875rem;
+    font-weight: 500;
+    transition: transform 150ms ease;
+  }
+  .skip-link:focus-visible {
+    transform: translateY(0);
+  }
+
+  .nav-item {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    border-radius: 0.75rem;
+    padding: 0.625rem 0.75rem;
+    font-size: 0.9375rem;
+    font-weight: 500;
+    color: var(--color-ink-muted);
+    transition:
+      background-color 150ms ease,
+      color 150ms ease;
+  }
+  .nav-item:hover {
+    background-color: var(--color-surface-2);
+    color: var(--color-ink);
+  }
+  .nav-item[aria-current="page"] {
+    background-color: var(--color-accent-soft);
+    color: var(--color-accent-soft-ink);
+  }
+}
+
+@keyframes hs-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes hs-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.hs-spin {
+  animation: hs-spin 0.9s linear infinite;
+}
+
+.hs-enter {
+  animation: hs-fade-up 180ms ease-out;
 }

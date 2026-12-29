@@ -1,5 +1,44 @@
-import { describe, expect, it } from 'vitest'
-import { ApiError, buildUrl, parseApiError } from './client'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  ApiError,
+  apiFetch,
+  buildUrl,
+  listFiles,
+  login,
+  parseApiError,
+  setUnauthorizedListener,
+  updateMember,
+} from './client'
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  setUnauthorizedListener(null)
+})
+
+function mockFetch(
+  handler: (url: string, init?: RequestInit) => Response | Promise<Response>,
+): Array<{ url: string; init?: RequestInit }> {
+  const calls: Array<{ url: string; init?: RequestInit }> = []
+  const fn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url =
+      typeof input === 'string'
+        ? input
+        : input instanceof URL
+          ? input.href
+          : input.url
+    calls.push({ url, init })
+    return handler(url, init)
+  })
+  vi.stubGlobal('fetch', fn)
+  return calls
+}
+
+function jsonResponse(payload: unknown, status = 200): Response {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  })
+}
 
 describe('buildUrl', () => {
   it('把路径拼到 API 源后面', () => {
@@ -29,5 +68,100 @@ describe('parseApiError', () => {
     const error = parseApiError(500, null)
     expect(error.status).toBe(500)
     expect(error.message).toContain('500')
+  })
+})
+
+describe('apiFetch', () => {
+  it('带 credentials 与 JSON 头，并解析响应', async () => {
+    const calls = mockFetch(() => jsonResponse({ ok: true }))
+    const result = await apiFetch<{ ok: boolean }>('/api/example', {
+      method: 'POST',
+      body: { a: 1 },
+    })
+    expect(result).toEqual({ ok: true })
+    expect(calls[0].url).toBe('/api/example')
+    expect(calls[0].init?.credentials).toBe('include')
+    expect((calls[0].init?.headers as Record<string, string>)['content-type']).toBe(
+      'application/json',
+    )
+    expect(calls[0].init?.body).toBe('{"a":1}')
+  })
+
+  it('GET 请求不带 content-type', async () => {
+    const calls = mockFetch(() => jsonResponse({ items: [] }))
+    await apiFetch('/api/files')
+    expect(calls[0].init?.headers).toEqual({})
+  })
+
+  it('204 返回 undefined', async () => {
+    mockFetch(() => new Response(null, { status: 204 }))
+    await expect(apiFetch<void>('/api/files/1', { method: 'DELETE' })).resolves.toBeUndefined()
+  })
+
+  it('非 2xx 抛 ApiError', async () => {
+    mockFetch(() =>
+      jsonResponse({ error: { code: 'forbidden', message: '没有权限' } }, 403),
+    )
+    await expect(apiFetch('/api/members')).rejects.toMatchObject({
+      status: 403,
+      code: 'forbidden',
+      message: '没有权限',
+    })
+  })
+
+  it('网络异常转成 status 0 / network 的 ApiError', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new TypeError('Failed to fetch')
+      }),
+    )
+    await expect(apiFetch('/api/files')).rejects.toMatchObject({
+      status: 0,
+      code: 'network',
+    })
+  })
+
+  it('401 触发全局未登录监听，但登录/改密的凭据错误除外', async () => {
+    const listener = vi.fn()
+    setUnauthorizedListener(listener)
+    mockFetch(() =>
+      jsonResponse({ error: { code: 'unauthenticated', message: '请先登录' } }, 401),
+    )
+    await expect(apiFetch('/api/files')).rejects.toMatchObject({ status: 401 })
+    expect(listener).toHaveBeenCalledTimes(1)
+
+    mockFetch(() =>
+      jsonResponse({ error: { code: 'invalid_credentials', message: '不对' } }, 401),
+    )
+    await expect(login('mom', 'bad')).rejects.toMatchObject({ status: 401 })
+    await expect(
+      apiFetch('/api/auth/password', { method: 'POST', body: {} }),
+    ).rejects.toMatchObject({ status: 401, code: 'invalid_credentials' })
+    expect(listener).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('接口封装', () => {
+  it('listFiles 正确拼接游标、回收站与 limit 参数', async () => {
+    const calls = mockFetch(() => jsonResponse({ items: [], next_cursor: null }))
+    await listFiles({ cursor: 'abc', deleted: true, limit: 200 })
+    expect(calls[0].url).toBe('/api/files?cursor=abc&deleted=1&limit=200')
+  })
+
+  it('listFiles 默认不带查询串', async () => {
+    const calls = mockFetch(() => jsonResponse({ items: [], next_cursor: null }))
+    await listFiles()
+    expect(calls[0].url).toBe('/api/files')
+  })
+
+  it('updateMember 用 PATCH 并对 id 做 URL 编码', async () => {
+    const calls = mockFetch(() =>
+      jsonResponse({ id: 'a/b', username: 'kid', is_admin: false, disabled: true }),
+    )
+    await updateMember('a/b', { disabled: true })
+    expect(calls[0].url).toBe('/api/members/a%2Fb')
+    expect(calls[0].init?.method).toBe('PATCH')
+    expect(calls[0].init?.body).toBe('{"disabled":true}')
   })
 })

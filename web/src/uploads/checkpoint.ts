@@ -111,6 +111,11 @@ export async function loadCheckpoint(file: FileFingerprint): Promise<Checkpoint 
   return found ?? null
 }
 
+/** 列出所有 checkpoint，用于在界面上提示「重新选择文件可续传」。 */
+export async function listCheckpoints(): Promise<Checkpoint[]> {
+  return runTransaction<Checkpoint[]>('readonly', (store) => store.getAll())
+}
+
 export async function clearCheckpoint(uploadId: string): Promise<void> {
   await runTransaction('readwrite', (store) => store.delete(uploadId))
 }
