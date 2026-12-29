@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """验收媒体域名的读链路：私有 OSS → ESA 边缘函数鉴权 → 边缘缓存。
 
-只做观测，不改任何云端配置。决策依据见 docs/adr/0005-媒体读链路改由-esa-边缘函数实现.md。
+只做观测，不改任何云端配置；鉴权规则与部署步骤见 docs/ops/deploy.md。
 只依赖标准库，Windows 与 Linux 都能跑。
 
 用法：
