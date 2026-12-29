@@ -18,7 +18,7 @@ pub struct TokenError;
 
 impl std::fmt::Display for TokenError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("无法从操作系统获取随机数")
+        f.write_str("failed to get randomness from the OS")
     }
 }
 
@@ -36,8 +36,8 @@ pub fn hash_hex(token: &str) -> String {
     let digest = Sha256::digest(token.as_bytes());
     let mut out = String::with_capacity(64);
     for byte in digest {
-        out.push(char::from_digit(u32::from(byte >> 4), 16).expect("高位半字节"));
-        out.push(char::from_digit(u32::from(byte & 0x0f), 16).expect("低位半字节"));
+        out.push(char::from_digit(u32::from(byte >> 4), 16).expect("high nibble"));
+        out.push(char::from_digit(u32::from(byte & 0x0f), 16).expect("low nibble"));
     }
     out
 }
@@ -50,7 +50,7 @@ mod tests {
     fn token_has_expected_shape() {
         let token = generate().unwrap();
         // 32 字节 base64url 无填充 = 43 个字符
-        assert_eq!(token.len(), 43, "token 长度异常：{token}");
+        assert_eq!(token.len(), 43, "unexpected token length: {token}");
         assert!(token
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
@@ -60,7 +60,10 @@ mod tests {
     fn tokens_are_unique() {
         let mut seen = std::collections::HashSet::new();
         for _ in 0..64 {
-            assert!(seen.insert(generate().unwrap()), "生成了重复 token");
+            assert!(
+                seen.insert(generate().unwrap()),
+                "generated a duplicate token"
+            );
         }
     }
 

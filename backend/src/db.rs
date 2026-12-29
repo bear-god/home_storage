@@ -70,7 +70,7 @@ mod tests {
         // 内存库必须单连接，否则每条连接都是独立数据库。
         connect_with("sqlite::memory:", 1)
             .await
-            .expect("打开内存库")
+            .expect("open in-memory database")
     }
 
     #[tokio::test]
@@ -79,20 +79,20 @@ mod tests {
         let on: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
             .fetch_one(&pool)
             .await
-            .expect("读 PRAGMA");
-        assert_eq!(on, 1, "foreign_keys 没打开，外键会被静默忽略");
+            .expect("read PRAGMA");
+        assert_eq!(on, 1, "foreign_keys is off and would be silently ignored");
     }
 
     #[tokio::test]
     async fn migrations_create_expected_objects() {
         let pool = memory_pool().await;
-        migrate(&pool).await.expect("跑迁移");
+        migrate(&pool).await.expect("run migrations");
 
         let names: Vec<String> =
             sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type IN ('table','index')")
                 .fetch_all(&pool)
                 .await
-                .expect("查 sqlite_master");
+                .expect("query sqlite_master");
 
         for expected in [
             "members",
@@ -104,7 +104,7 @@ mod tests {
         ] {
             assert!(
                 names.iter().any(|n| n == expected),
-                "缺少 {expected}；现有：{names:?}"
+                "missing {expected}; current: {names:?}"
             );
         }
     }
@@ -112,14 +112,16 @@ mod tests {
     #[tokio::test]
     async fn migrations_are_idempotent() {
         let pool = memory_pool().await;
-        migrate(&pool).await.expect("第一次迁移");
-        migrate(&pool).await.expect("重复迁移应当是空操作");
+        migrate(&pool).await.expect("run first migration");
+        migrate(&pool)
+            .await
+            .expect("duplicate migration must be a no-op");
     }
 
     #[tokio::test]
     async fn foreign_key_violation_is_rejected() {
         let pool = memory_pool().await;
-        migrate(&pool).await.expect("跑迁移");
+        migrate(&pool).await.expect("run migrations");
 
         // thumbs.file_id 指向不存在的文件，必须被外键挡住。
         let err = sqlx::query(
@@ -129,13 +131,13 @@ mod tests {
         .execute(&pool)
         .await;
 
-        assert!(err.is_err(), "外键没有生效：{err:?}");
+        assert!(err.is_err(), "foreign key was not enforced: {err:?}");
     }
 
     #[tokio::test]
     async fn status_check_constraint_rejects_unknown_value() {
         let pool = memory_pool().await;
-        migrate(&pool).await.expect("跑迁移");
+        migrate(&pool).await.expect("run migrations");
 
         sqlx::query(
             "INSERT INTO members (id, username, password_hash, is_admin, created_at)
@@ -143,7 +145,7 @@ mod tests {
         )
         .execute(&pool)
         .await
-        .expect("插入成员");
+        .expect("insert member");
 
         let err = sqlx::query(
             "INSERT INTO files (id, object_key, original_name, content_type, size_bytes,
@@ -154,7 +156,7 @@ mod tests {
         .execute(&pool)
         .await;
 
-        assert!(err.is_err(), "status 的 CHECK 没有生效：{err:?}");
+        assert!(err.is_err(), "status CHECK was not enforced: {err:?}");
     }
 
     /// 文件路径打开方式必须真的落盘并可重复打开。
@@ -165,13 +167,13 @@ mod tests {
         let path = dir.join("test.db");
         let _ = std::fs::remove_file(&path);
 
-        let pool = connect_file(&path, 1).await.expect("创建数据库文件");
-        migrate(&pool).await.expect("跑迁移");
+        let pool = connect_file(&path, 1).await.expect("create database file");
+        migrate(&pool).await.expect("run migrations");
         pool.close().await;
-        assert!(path.exists(), "数据库文件应当已创建");
+        assert!(path.exists(), "database file must exist");
 
-        let pool = connect_file(&path, 1).await.expect("重新打开");
-        migrate(&pool).await.expect("迁移应当幂等");
+        let pool = connect_file(&path, 1).await.expect("reopen database");
+        migrate(&pool).await.expect("migrations must be idempotent");
         pool.close().await;
         let _ = std::fs::remove_dir_all(&dir);
     }

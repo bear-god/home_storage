@@ -28,7 +28,11 @@ pub const DB_FILE: &str = "home_storage.db";
 
 /// 顶层参数与子命令。
 #[derive(Debug, Parser, PartialEq, Eq)]
-#[command(name = "home_storage", version, about = "home_storage 家庭文件服务")]
+#[command(
+    name = "home_storage",
+    version,
+    about = "home_storage household file service"
+)]
 pub struct Cli {
     /// 配置文件路径（默认 /etc/home-storage/config.toml）
     #[arg(short, long, global = true, value_name = "PATH")]
@@ -128,10 +132,10 @@ pub async fn create_admin(
 ) -> Result<CreateAdminOutcome, Box<dyn std::error::Error>> {
     let username = username.trim();
     if username.is_empty() {
-        return Err("用户名不能为空".into());
+        return Err("username must not be empty".into());
     }
     if plain_password.is_empty() {
-        return Err("密码不能为空".into());
+        return Err("password must not be empty".into());
     }
     if store::count_members(pool).await? > 0 {
         return Ok(CreateAdminOutcome::MembersExist);
@@ -168,8 +172,9 @@ pub async fn backup_database(
         .execute(pool)
         .await?;
 
-    let bytes = std::fs::read(&snapshot)
-        .map_err(|error| format!("读取快照失败（{error}）：VACUUM INTO 可能没有写出文件"))?;
+    let bytes = std::fs::read(&snapshot).map_err(|error| {
+        format!("failed to read snapshot ({error}): VACUUM INTO may not have written the file")
+    })?;
     let key = format!("backups/db/{name}");
     let uploaded = store
         .write_object(&key, bytes, "application/vnd.sqlite3")
@@ -187,10 +192,10 @@ fn read_password_from_stdin() -> Result<String, String> {
     std::io::stdin()
         .lock()
         .read_line(&mut line)
-        .map_err(|error| format!("读取标准输入失败：{error}"))?;
+        .map_err(|error| format!("failed to read stdin: {error}"))?;
     let password = line.trim_end_matches(['\r', '\n']).to_owned();
     if password.is_empty() {
-        return Err("密码不能为空".to_owned());
+        return Err("password must not be empty".to_owned());
     }
     Ok(password)
 }
@@ -214,25 +219,31 @@ fn run_config(cli: &Cli, action: &ConfigAction) -> i32 {
 fn run_config_init(cli: &Cli, force: bool) -> i32 {
     let path = cli.config_path();
     if path.exists() && !force {
-        eprintln!("配置文件已存在：{}（如需覆盖请加 --force）", path.display());
+        eprintln!(
+            "Config file already exists: {} (use --force to overwrite)",
+            path.display()
+        );
         return 1;
     }
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             if let Err(error) = std::fs::create_dir_all(parent) {
-                eprintln!("创建配置目录失败（{}）：{error}", parent.display());
+                eprintln!(
+                    "Failed to create config directory ({}): {error}",
+                    parent.display()
+                );
                 return 1;
             }
         }
     }
     if let Err(error) = std::fs::write(&path, config::default_config_toml()) {
-        eprintln!("写入配置文件失败（{}）：{error}", path.display());
+        eprintln!("Failed to write config file ({}): {error}", path.display());
         return 1;
     }
 
-    println!("已生成默认配置文件：{}", path.display());
-    println!("请按需编辑该文件；密钥通过环境变量提供：");
-    println!("  HS_OSS_ACCESS_KEY_ID、HS_OSS_ACCESS_KEY_SECRET、HS_CDN_AUTH_KEY");
+    println!("Wrote default config: {}", path.display());
+    println!("Edit the file as needed; secrets are provided via environment variables:");
+    println!("  HS_OSS_ACCESS_KEY_ID, HS_OSS_ACCESS_KEY_SECRET, HS_CDN_AUTH_KEY");
     0
 }
 
@@ -240,26 +251,29 @@ fn run_config_check(cli: &Cli) -> i32 {
     let path = cli.config_path();
     match config::load_app_config(&path, &cli.overrides()) {
         Ok(config) => {
-            println!("配置检查通过：{}", path.display());
-            println!("  监听地址：{}", config.server.bind);
-            println!("  数据目录：{}", config.server.data_dir.display());
-            println!("  日志级别：{}", config.server.log_level);
-            println!("  OSS 桶：{}（{}）", config.oss.bucket, config.oss.region);
-            println!("  OSS endpoint：{}", config.oss.endpoint);
-            println!("  媒体域名：{}", config.media_host);
-            println!("  前端 Origin：{}", config.web_origin);
+            println!("Config check passed: {}", path.display());
+            println!("  Listen address: {}", config.server.bind);
+            println!("  Data directory: {}", config.server.data_dir.display());
+            println!("  Log level: {}", config.server.log_level);
             println!(
-                "  STS：{}",
+                "  OSS bucket: {} ({})",
+                config.oss.bucket, config.oss.region
+            );
+            println!("  OSS endpoint: {}", config.oss.endpoint);
+            println!("  Media host: {}", config.media_host);
+            println!("  Web origin: {}", config.web_origin);
+            println!(
+                "  STS: {}",
                 if config.sts.is_some() {
-                    "已配置"
+                    "configured"
                 } else {
-                    "未配置（>100 MiB 分片上传不可用）"
+                    "not configured (multipart uploads >100 MiB unavailable)"
                 }
             );
             0
         }
         Err(error) => {
-            eprintln!("配置检查失败：");
+            eprintln!("Config check failed:");
             eprintln!("{error}");
             1
         }
@@ -272,8 +286,8 @@ async fn run_admin(cli: &Cli, action: &AdminAction) -> i32 {
         password_stdin,
     } = action;
     if !password_stdin {
-        eprintln!("必须用 --password-stdin 从标准输入读密码（避免进 shell 历史）");
-        eprintln!("用法：home_storage admin create --username <名字> --password-stdin");
+        eprintln!("Must pass --password-stdin to read the password from stdin (keeps it out of shell history)");
+        eprintln!("Usage: home_storage admin create --username <name> --password-stdin");
         return 2;
     }
 
@@ -296,22 +310,22 @@ async fn run_admin(cli: &Cli, action: &AdminAction) -> i32 {
     let pool = match open_database(&base.server.data_dir).await {
         Ok(pool) => pool,
         Err(error) => {
-            eprintln!("打开数据库失败：{error}");
+            eprintln!("Failed to open database: {error}");
             return 1;
         }
     };
 
     match create_admin(&pool, username, &plain_password).await {
         Ok(CreateAdminOutcome::Created) => {
-            println!("已创建管理员：{username}");
+            println!("Created admin: {username}");
             0
         }
         Ok(CreateAdminOutcome::MembersExist) => {
-            eprintln!("库里已经有成员了，拒绝再建管理员。请直接用已有成员登录。");
+            eprintln!("Members already exist; refusing to create another admin. Log in with an existing member.");
             1
         }
         Err(error) => {
-            eprintln!("创建失败：{error}");
+            eprintln!("Failed to create admin: {error}");
             1
         }
     }
@@ -328,7 +342,7 @@ async fn run_backup(cli: &Cli) -> i32 {
     let pool = match open_database(&config.server.data_dir).await {
         Ok(pool) => pool,
         Err(error) => {
-            eprintln!("打开数据库失败：{error}");
+            eprintln!("Failed to open database: {error}");
             return 1;
         }
     };
@@ -341,18 +355,18 @@ async fn run_backup(cli: &Cli) -> i32 {
     ) {
         Ok(store) => store,
         Err(error) => {
-            eprintln!("构造 OSS 客户端失败：{error}");
+            eprintln!("Failed to build OSS client: {error}");
             return 1;
         }
     };
 
     match backup_database(&pool, &store, clock::now_ms(), &config.server.data_dir).await {
         Ok(key) => {
-            println!("备份已上传：{key}");
+            println!("Backup uploaded: {key}");
             0
         }
         Err(error) => {
-            eprintln!("备份失败：{error}");
+            eprintln!("Backup failed: {error}");
             1
         }
     }
@@ -506,7 +520,7 @@ mod tests {
         let member = store::find_member_by_username(&pool, "mom")
             .await
             .unwrap()
-            .expect("成员应存在");
+            .expect("member should exist");
         assert!(member.is_admin);
         assert!(password::verify_password("secret", &member.password_hash));
     }
@@ -522,7 +536,7 @@ mod tests {
                 .await
                 .unwrap()
                 .is_none(),
-            "拒绝时不应写入任何成员"
+            "no member should be written on refusal"
         );
     }
 
@@ -543,19 +557,19 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let pool = db::connect_file(&root.join("home_storage.db"), 1)
             .await
-            .expect("打开文件库");
-        db::migrate(&pool).await.expect("跑迁移");
+            .expect("open file db");
+        db::migrate(&pool).await.expect("run migrations");
 
         let store = MemoryObjectStore::new();
         let work_dir = root.join("snapshots");
 
         let key = backup_database(&pool, &store, 1_767_225_600_000, &work_dir)
             .await
-            .expect("备份应当成功");
+            .expect("backup should succeed");
 
         assert!(key.starts_with("backups/db/db-"), "{key}");
         let meta = store.head(&key).await.unwrap().unwrap();
-        assert!(meta.size > 0, "快照不应为空");
+        assert!(meta.size > 0, "snapshot should not be empty");
         assert_eq!(
             meta.content_type.as_deref(),
             Some("application/vnd.sqlite3")

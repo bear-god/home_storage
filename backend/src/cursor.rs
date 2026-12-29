@@ -29,11 +29,11 @@ pub enum CursorError {
 impl fmt::Display for CursorError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let text = match self {
-            CursorError::InvalidBase64 => "游标不是合法的 base64url",
-            CursorError::NotUtf8 => "游标内容不是合法 UTF-8",
-            CursorError::Malformed => "游标缺少分隔符",
-            CursorError::InvalidTimestamp => "游标里的时间戳非法",
-            CursorError::InvalidId => "游标里的 id 非法",
+            CursorError::InvalidBase64 => "cursor is not valid base64url",
+            CursorError::NotUtf8 => "cursor content is not valid UTF-8",
+            CursorError::Malformed => "cursor is missing the separator",
+            CursorError::InvalidTimestamp => "cursor timestamp is invalid",
+            CursorError::InvalidId => "cursor id is invalid",
         };
         f.write_str(text)
     }

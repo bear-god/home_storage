@@ -48,7 +48,7 @@ impl StsProvider for UnavailableStsProvider {
         _key_prefix: &str,
         _ttl_seconds: i64,
     ) -> Result<StsCredentials, StoreError> {
-        Err(StoreError::new("STS 尚未接入（见 #26）"))
+        Err(StoreError::new("STS not available yet (see #26)"))
     }
 }
 
@@ -85,7 +85,7 @@ fn rpc_encode(value: &str) -> String {
 }
 
 fn hmac_sha1(key: &[u8], message: &[u8]) -> Vec<u8> {
-    let mut mac = Hmac::<Sha1>::new_from_slice(key).expect("HMAC 接受任意长度密钥");
+    let mut mac = Hmac::<Sha1>::new_from_slice(key).expect("HMAC accepts keys of any length");
     mac.update(message);
     mac.finalize().into_bytes().to_vec()
 }
@@ -116,7 +116,7 @@ impl AliyunStsProvider {
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(15))
             .build()
-            .map_err(|error| StoreError::new(format!("构造 STS 客户端失败：{error}")))?;
+            .map_err(|error| StoreError::new(format!("failed to build STS client: {error}")))?;
         Ok(Self {
             client,
             endpoint: endpoint.into(),
@@ -141,7 +141,8 @@ impl StsProvider for AliyunStsProvider {
         let timestamp = format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z");
 
         let mut nonce_bytes = [0u8; 16];
-        getrandom::getrandom(&mut nonce_bytes).map_err(|_| StoreError::new("生成随机串失败"))?;
+        getrandom::getrandom(&mut nonce_bytes)
+            .map_err(|_| StoreError::new("failed to generate random string"))?;
         let nonce = crate::sign::v4::to_hex(&nonce_bytes);
 
         let policy = session_policy(&self.bucket, key_prefix);
@@ -195,28 +196,30 @@ impl StsProvider for AliyunStsProvider {
             .body(body)
             .send()
             .await
-            .map_err(|error| StoreError::new(format!("请求 STS 失败：{error}")))?;
+            .map_err(|error| StoreError::new(format!("STS request failed: {error}")))?;
 
         let status = response.status();
         let body = response
             .text()
             .await
-            .map_err(|error| StoreError::new(format!("读取 STS 响应失败：{error}")))?;
+            .map_err(|error| StoreError::new(format!("failed to read STS response: {error}")))?;
 
         if !status.is_success() {
             return Err(StoreError::new(format!(
-                "AssumeRole 失败（{status}）：{body}"
+                "AssumeRole failed ({status}): {body}"
             )));
         }
 
         let payload: serde_json::Value = serde_json::from_str(&body)
-            .map_err(|error| StoreError::new(format!("解析 STS 响应失败：{error}")))?;
+            .map_err(|error| StoreError::new(format!("failed to parse STS response: {error}")))?;
         let credentials = &payload["Credentials"];
         let pick = |field: &str| {
             credentials[field]
                 .as_str()
                 .map(str::to_owned)
-                .ok_or_else(|| StoreError::new(format!("STS 响应缺少 Credentials.{field}")))
+                .ok_or_else(|| {
+                    StoreError::new(format!("STS response is missing Credentials.{field}"))
+                })
         };
 
         Ok(StsCredentials {
@@ -263,7 +266,7 @@ mod tests {
             .unwrap();
         assert!(
             credentials.security_token.contains("originals/2026/12/x"),
-            "令牌应当带上作用域前缀以便断言：{:?}",
+            "token must carry the scope prefix for assertions: {:?}",
             credentials
         );
         assert!(credentials.expires_at_ms > crate::clock::now_ms());

@@ -102,18 +102,18 @@ pub async fn create_upload(
     if !media::is_allowed_type(&body.content_type) {
         return Err(ApiError::bad_request(
             "content_type_not_allowed",
-            "只收照片与视频",
+            "only photos and videos are accepted",
         ));
     }
     if !media::is_allowed_size(body.size) {
         return Err(ApiError::bad_request(
             "size_exceeded",
-            "文件大小超出允许范围",
+            "file size out of allowed range",
         ));
     }
 
     let now = clock::now_ms();
-    let id = crate::ids::new_id(now).map_err(|_| ApiError::internal("生成 id 失败"))?;
+    let id = crate::ids::new_id(now).map_err(|_| ApiError::internal("failed to generate id"))?;
     let (year, month) = timefmt::year_month(now);
     let object_key = format!("originals/{year:04}/{month:02}/{id}");
 
@@ -160,7 +160,7 @@ pub async fn create_upload(
                 &state.config.secrets.access_key_secret,
                 &state.config.oss.endpoint,
             )
-            .map_err(|_| ApiError::internal("生成上传票据失败"))?;
+            .map_err(|_| ApiError::internal("failed to create upload ticket"))?;
 
             let fields: Vec<Value> = form
                 .fields
@@ -174,7 +174,7 @@ pub async fn create_upload(
                 .sts
                 .assume_role(&object_key, MULTIPART_STS_TTL_SECONDS)
                 .await
-                .map_err(|_| ApiError::internal("申请临时凭证失败"))?;
+                .map_err(|_| ApiError::internal("failed to request temporary credentials"))?;
             // 客户端要用 ali-oss 构造实例，必须有 bucket 与 region——
             // 它们不是秘密，但也不该写死在前端代码里。
             response["bucket"] = json!(state.config.oss.bucket);
@@ -201,14 +201,17 @@ pub async fn refresh_credentials(
     let file = load_owned_file(&state, &member.id, &id).await?;
 
     if matches!(file.status.as_str(), "active" | "aborted") {
-        return Err(ApiError::conflict("conflict", "这条上传已经结束，无法继续"));
+        return Err(ApiError::conflict(
+            "conflict",
+            "this upload has already finished",
+        ));
     }
 
     let sts = state
         .sts
         .assume_role(&file.object_key, MULTIPART_STS_TTL_SECONDS)
         .await
-        .map_err(|_| ApiError::internal("申请临时凭证失败"))?;
+        .map_err(|_| ApiError::internal("failed to request temporary credentials"))?;
 
     Ok(Json(json!({
         "upload_id": file.id,
@@ -233,7 +236,10 @@ pub async fn thumbnail_ticket(
     let file = load_owned_file(&state, &member.id, &id).await?;
 
     if !THUMB_VARIANTS.contains(&body.variant.as_str()) {
-        return Err(ApiError::bad_request("invalid_variant", "未知的缩略图档位"));
+        return Err(ApiError::bad_request(
+            "invalid_variant",
+            "unknown thumbnail variant",
+        ));
     }
     let content_type = match body.format.as_str() {
         "webp" => "image/webp",
@@ -241,12 +247,15 @@ pub async fn thumbnail_ticket(
         _ => {
             return Err(ApiError::bad_request(
                 "invalid_format",
-                "缩略图只收 webp 或 jpeg",
+                "thumbnail must be webp or jpeg",
             ))
         }
     };
     if !media::is_allowed_size(body.size) {
-        return Err(ApiError::bad_request("size_exceeded", "缩略图大小非法"));
+        return Err(ApiError::bad_request(
+            "size_exceeded",
+            "invalid thumbnail size",
+        ));
     }
 
     let key = thumb_key(&file, &body.variant, &body.format);
@@ -270,7 +279,7 @@ pub async fn thumbnail_ticket(
         &state.config.secrets.access_key_secret,
         &state.config.oss.endpoint,
     )
-    .map_err(|_| ApiError::internal("生成缩略图票据失败"))?;
+    .map_err(|_| ApiError::internal("failed to create thumbnail ticket"))?;
 
     let fields: Vec<Value> = form
         .fields
@@ -301,7 +310,7 @@ pub async fn complete_upload(
     if !matches!(file.status.as_str(), "pending" | "completed") {
         return Err(ApiError::conflict(
             "conflict",
-            "这条上传已经结束，无法再完成",
+            "this upload has already finished",
         ));
     }
 
@@ -309,31 +318,34 @@ pub async fn complete_upload(
         .store
         .head(&file.object_key)
         .await
-        .map_err(|_| ApiError::internal("查询对象失败"))?
+        .map_err(|_| ApiError::internal("failed to query object"))?
     else {
         // 对象还没可见：让客户端重试（#2 的 409 upload_not_visible）。
         return Err(ApiError::conflict(
             "upload_not_visible",
-            "对象还没落到存储上，请稍后重试",
+            "object not visible yet, retry later",
         ));
     };
 
     // 权威大小是**发票据时申报的那个**——policy 钉的就是它（#2）。
     // 请求体里的大小只用来确认客户端没有临时改口。
     if body.size != file.size_bytes {
-        return Err(ApiError::conflict("size_mismatch", "申报大小与票据不一致"));
+        return Err(ApiError::conflict(
+            "size_mismatch",
+            "declared size does not match ticket",
+        ));
     }
     if object.size != file.size_bytes {
         return Err(ApiError::conflict(
             "size_mismatch",
-            "对象实际大小与申报不一致",
+            "object size does not match declared size",
         ));
     }
     if let Some(actual) = object.content_type.as_deref() {
         if actual != file.content_type {
             return Err(ApiError::conflict(
                 "content_type_mismatch",
-                "申报类型与实际对象不一致",
+                "declared content type does not match object",
             ));
         }
     }
@@ -343,14 +355,14 @@ pub async fn complete_upload(
         .store
         .read_prefix(&file.object_key, MAGIC_PROBE_BYTES)
         .await
-        .map_err(|_| ApiError::internal("读取对象头失败"))?;
+        .map_err(|_| ApiError::internal("failed to read object prefix"))?;
     if let Some(prefix) = prefix {
         if !media::magic_matches(&file.content_type, &prefix) {
             // 删掉这个对象：它永远不会被任何记录引用。
             let _ = state.store.delete(&file.object_key).await;
             return Err(ApiError::bad_request(
                 "magic_mismatch",
-                "文件内容与申报类型不符，已拒绝",
+                "file content does not match declared content type",
             ));
         }
     }
@@ -386,7 +398,7 @@ pub async fn complete_upload(
             .store
             .head(&key)
             .await
-            .map_err(|_| ApiError::internal("查询缩略图失败"))?
+            .map_err(|_| ApiError::internal("failed to query thumbnail"))?
             .is_some();
         let status = if exists { "present" } else { "failed" };
         store::upsert_thumb(
@@ -419,7 +431,10 @@ pub async fn abort_upload(
     let file = load_owned_file(&state, &member.id, &id).await?;
 
     if file.status == "active" {
-        return Err(ApiError::conflict("conflict", "已经完成的文件不能中止"));
+        return Err(ApiError::conflict(
+            "conflict",
+            "completed file cannot be aborted",
+        ));
     }
 
     store::mark_aborted(&state.db, &file.id).await?;
@@ -521,10 +536,10 @@ mod tests {
         for required in ["key", "policy", "x-oss-signature", "x-oss-credential"] {
             assert!(
                 fields.iter().any(|pair| pair[0] == required),
-                "票据缺少 {required}"
+                "ticket missing {required}"
             );
         }
-        assert!(body["sts"].is_null(), "单文件路径不该下发 STS");
+        assert!(body["sts"].is_null(), "single path must not issue STS");
     }
 
     #[tokio::test]
@@ -705,13 +720,19 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(body["error"]["code"], "magic_mismatch");
-        assert!(!session.store.contains(&key), "magic 不符的对象必须被删掉");
+        assert!(
+            !session.store.contains(&key),
+            "object with mismatched magic must be deleted"
+        );
 
         let row = store::find_file(&session.state.db, &id)
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(row.status, "pending", "复核失败不应把记录推到 active");
+        assert_eq!(
+            row.status, "pending",
+            "failed verification must not move the row to active"
+        );
     }
 
     #[tokio::test]

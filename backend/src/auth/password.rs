@@ -20,8 +20,8 @@ pub enum PasswordError {
 impl std::fmt::Display for PasswordError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            PasswordError::RandomSource => f.write_str("无法从操作系统获取随机数"),
-            PasswordError::Hash(error) => write!(f, "密码哈希失败：{error}"),
+            PasswordError::RandomSource => f.write_str("failed to get randomness from the OS"),
+            PasswordError::Hash(error) => write!(f, "password hashing failed: {error}"),
         }
     }
 }
@@ -43,7 +43,7 @@ pub const PARALLELISM: u32 = 1;
 
 fn hasher() -> Argon2<'static> {
     let params = Params::new(MEMORY_KIB, TIME_COST, PARALLELISM, None)
-        .expect("固定的 argon2id 参数一定合法");
+        .expect("fixed argon2id parameters must be valid");
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
 }
 
@@ -93,7 +93,7 @@ mod tests {
         let hash = hash_password("x").unwrap();
         assert!(
             hash.starts_with("$argon2id$v=19$m=19456,t=2,p=1$"),
-            "参数没写进哈希：{hash}"
+            "parameters missing from hash: {hash}"
         );
     }
 
@@ -101,7 +101,7 @@ mod tests {
     fn same_password_gets_a_different_salt_each_time() {
         let a = hash_password("same").unwrap();
         let b = hash_password("same").unwrap();
-        assert_ne!(a, b, "每次都应当用新盐");
+        assert_ne!(a, b, "should use a new salt each time");
         assert!(verify_password("same", &a));
         assert!(verify_password("same", &b));
     }

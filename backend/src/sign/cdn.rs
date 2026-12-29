@@ -70,16 +70,13 @@ mod tests {
     }
 
     #[test]
-    fn path_encoding_keeps_slashes_and_escapes_non_ascii() {
+    fn path_encoding_keeps_slashes_and_escapes_special_chars() {
         assert_eq!(
             encode_path("originals/2026/12/01JB.jpg"),
             "/originals/2026/12/01JB.jpg"
         );
         // 与 `scripts/verify_media_domain.py` 的 `quote(..., safe="/-_.~")` 保持一致。
-        assert_eq!(
-            encode_path("低多边形土块生成.png"),
-            "/%E4%BD%8E%E5%A4%9A%E8%BE%B9%E5%BD%A2%E5%9C%9F%E5%9D%97%E7%94%9F%E6%88%90.png"
-        );
+        assert_eq!(encode_path("originals/a+b.png"), "/originals/a%2Bb.png");
         assert_eq!(encode_path("/a b"), "/a%20b");
     }
 

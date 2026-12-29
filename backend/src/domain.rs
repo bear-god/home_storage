@@ -99,10 +99,15 @@ impl fmt::Display for TransitionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             TransitionError::NotAllowed { from, event } => {
-                write!(f, "状态 {} 不接受事件 {}", from.as_str(), event.as_str())
+                write!(
+                    f,
+                    "status {} does not accept event {}",
+                    from.as_str(),
+                    event.as_str()
+                )
             }
             TransitionError::ActorNotPermitted { event, actor } => {
-                write!(f, "事件 {} 不允许由 {:?} 触发", event.as_str(), actor)
+                write!(f, "event {} is not allowed for {:?}", event.as_str(), actor)
             }
         }
     }
@@ -223,7 +228,7 @@ mod tests {
                 for actor in ALL_ACTORS {
                     assert!(
                         transition(from, event, actor).is_err(),
-                        "终态 {} 不应接受 {}/{:?}",
+                        "terminal status {} must not accept {}/{:?}",
                         from.as_str(),
                         event.as_str(),
                         actor
@@ -254,7 +259,7 @@ mod tests {
                     assert_eq!(
                         got.is_ok(),
                         expect_ok,
-                        "{}/{}/{:?} 结果不符：{got:?}",
+                        "{}/{}/{:?} result mismatch: {got:?}",
                         from.as_str(),
                         event.as_str(),
                         actor

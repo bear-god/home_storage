@@ -27,17 +27,20 @@ mod tests {
     #[test]
     fn expiry_is_inclusive_at_the_boundary() {
         assert!(!is_expired(1_001, 1_000));
-        assert!(is_expired(1_000, 1_000), "到期那一刻就算过期");
+        assert!(is_expired(1_000, 1_000), "expired exactly at expiry");
         assert!(is_expired(999, 1_000));
     }
 
     #[test]
     fn extend_only_after_a_full_day() {
         let now = 10 * RENEW_AFTER_MS;
-        assert!(!should_extend(now, now), "同一时刻不该续期");
+        assert!(
+            !should_extend(now, now),
+            "should not extend at the same instant"
+        );
         assert!(
             !should_extend(now - RENEW_AFTER_MS, now),
-            "刚好一天不该续期"
+            "should not extend after exactly one day"
         );
         assert!(should_extend(now - RENEW_AFTER_MS - 1, now));
     }

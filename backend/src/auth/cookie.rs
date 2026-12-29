@@ -52,11 +52,11 @@ mod tests {
             "Secure",
             "SameSite=Lax",
         ] {
-            assert!(value.contains(attribute), "缺少 {attribute}：{value}");
+            assert!(value.contains(attribute), "missing {attribute}: {value}");
         }
         assert!(
             !value.contains("Domain="),
-            "不应设置 Domain——cookie 必须 host-only"
+            "Domain must not be set: cookie must be host-only"
         );
     }
 

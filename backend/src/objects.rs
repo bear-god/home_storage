@@ -100,8 +100,8 @@ mod tests {
 
     #[test]
     fn error_displays_its_message() {
-        let error = StoreError::new("对象存储不可用");
-        assert_eq!(error.to_string(), "对象存储不可用");
+        let error = StoreError::new("object storage unavailable");
+        assert_eq!(error.to_string(), "object storage unavailable");
     }
 
     #[test]

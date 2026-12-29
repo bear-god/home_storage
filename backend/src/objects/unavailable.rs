@@ -8,7 +8,7 @@ use async_trait::async_trait;
 
 use super::{ObjectMeta, ObjectStore, StoreError};
 
-const MESSAGE: &str = "对象存储尚未接入（见 #26）";
+const MESSAGE: &str = "object storage not available yet (see #26)";
 
 #[derive(Debug, Default, Clone)]
 pub struct UnavailableStore;

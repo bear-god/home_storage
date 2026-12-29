@@ -224,7 +224,9 @@ pub struct ServerSettings {
 impl Default for ServerSettings {
     fn default() -> Self {
         Self {
-            bind: DEFAULT_BIND.parse().expect("默认监听地址必须合法"),
+            bind: DEFAULT_BIND
+                .parse()
+                .expect("default bind address must be valid"),
             data_dir: PathBuf::from(DEFAULT_DATA_DIR),
             log_level: DEFAULT_LOG_LEVEL.to_owned(),
         }
@@ -281,7 +283,7 @@ impl fmt::Display for ConfigError {
         if self.problems.len() == 1 {
             return write!(f, "{}", self.problems[0]);
         }
-        write!(f, "发现 {} 个配置问题：", self.problems.len())?;
+        write!(f, "found {} config problems:", self.problems.len())?;
         for problem in &self.problems {
             write!(f, "\n- {problem}")?;
         }
@@ -299,10 +301,16 @@ pub fn resolve_config_path(explicit: Option<&Path>) -> PathBuf {
 /// 读取并校验配置文件（不含密钥），再应用命令行覆盖。
 pub fn load_base_config(path: &Path, overrides: &Overrides) -> Result<BaseConfig, ConfigError> {
     let text = std::fs::read_to_string(path).map_err(|error| {
-        ConfigError::new(format!("读取配置文件失败（{}）：{error}", path.display()))
+        ConfigError::new(format!(
+            "failed to read config file ({}): {error}",
+            path.display()
+        ))
     })?;
     let file: FileConfig = toml::from_str(&text).map_err(|error| {
-        ConfigError::new(format!("解析配置文件失败（{}）：{error}", path.display()))
+        ConfigError::new(format!(
+            "failed to parse config file ({}): {error}",
+            path.display()
+        ))
     })?;
     resolve_file_config(file, overrides)
 }
@@ -340,11 +348,11 @@ pub fn load_app_config(path: &Path, overrides: &Overrides) -> Result<AppConfig, 
         media_host,
         web_origin,
         sts,
-    } = base.expect("已确认没有错误");
+    } = base.expect("checked above");
     Ok(AppConfig {
         server,
         oss,
-        secrets: secrets.expect("已确认没有错误"),
+        secrets: secrets.expect("checked above"),
         media_host,
         web_origin,
         sts,
@@ -372,15 +380,15 @@ fn secrets_from(lookup: impl Fn(&str) -> Option<String>) -> Result<Secrets, Conf
 
     if !missing.is_empty() {
         return Err(ConfigError::new(format!(
-            "缺少必需的环境变量：{}",
+            "missing required environment variables: {}",
             missing.join(", ")
         )));
     }
 
     Ok(Secrets {
-        access_key_id: access_key_id.expect("已确认存在"),
-        access_key_secret: access_key_secret.expect("已确认存在"),
-        cdn_auth_key: cdn_auth_key.expect("已确认存在"),
+        access_key_id: access_key_id.expect("checked above"),
+        access_key_secret: access_key_secret.expect("checked above"),
+        cdn_auth_key: cdn_auth_key.expect("checked above"),
     })
 }
 
@@ -395,7 +403,7 @@ fn resolve_file_config(file: FileConfig, overrides: &Overrides) -> Result<BaseCo
             Ok(addr) => Some(addr),
             Err(_) => {
                 problems.push(format!(
-                    "server.bind 不是合法的监听地址（例 0.0.0.0:8080）：{bind_value}"
+                    "server.bind is not a valid listen address (e.g. 0.0.0.0:8080): {bind_value}"
                 ));
                 None
             }
@@ -404,7 +412,7 @@ fn resolve_file_config(file: FileConfig, overrides: &Overrides) -> Result<BaseCo
 
     let data_dir = if let Some(path) = &overrides.data_dir {
         if path.as_os_str().is_empty() {
-            problems.push("server.data_dir（命令行覆盖）不能为空".to_owned());
+            problems.push("server.data_dir (command-line override) must not be empty".to_owned());
             None
         } else {
             Some(path.clone())
@@ -412,7 +420,7 @@ fn resolve_file_config(file: FileConfig, overrides: &Overrides) -> Result<BaseCo
     } else {
         let value = file.server.data_dir.trim();
         if value.is_empty() {
-            problems.push("server.data_dir 不能为空".to_owned());
+            problems.push("server.data_dir must not be empty".to_owned());
             None
         } else {
             Some(PathBuf::from(value))
@@ -428,9 +436,9 @@ fn resolve_file_config(file: FileConfig, overrides: &Overrides) -> Result<BaseCo
 
     let bucket = file.oss.bucket.trim().to_owned();
     if bucket.is_empty() {
-        problems.push("oss.bucket 不能为空".to_owned());
+        problems.push("oss.bucket must not be empty".to_owned());
     } else if bucket.chars().any(char::is_whitespace) {
-        problems.push(format!("oss.bucket 不能包含空白字符：{bucket}"));
+        problems.push(format!("oss.bucket must not contain whitespace: {bucket}"));
     }
 
     let endpoint = file.oss.endpoint.trim().to_owned();
@@ -438,9 +446,9 @@ fn resolve_file_config(file: FileConfig, overrides: &Overrides) -> Result<BaseCo
 
     let region = file.oss.region.trim().to_owned();
     if region.is_empty() {
-        problems.push("oss.region 不能为空".to_owned());
+        problems.push("oss.region must not be empty".to_owned());
     } else if region.chars().any(char::is_whitespace) {
-        problems.push(format!("oss.region 不能包含空白字符：{region}"));
+        problems.push(format!("oss.region must not contain whitespace: {region}"));
     }
 
     let api_endpoint = match file.oss.api_endpoint.as_deref() {
@@ -460,13 +468,13 @@ fn resolve_file_config(file: FileConfig, overrides: &Overrides) -> Result<BaseCo
 
     let media_host = file.media.host.trim().to_owned();
     if media_host.is_empty() {
-        problems.push("media.host 不能为空".to_owned());
+        problems.push("media.host must not be empty".to_owned());
     } else if media_host.contains("://")
         || media_host.contains('/')
         || media_host.chars().any(char::is_whitespace)
     {
         problems.push(format!(
-            "media.host 只写主机名（不要带协议、路径或空白）：{media_host}"
+            "media.host must be a bare hostname (no scheme, path, or whitespace): {media_host}"
         ));
     }
 
@@ -475,24 +483,29 @@ fn resolve_file_config(file: FileConfig, overrides: &Overrides) -> Result<BaseCo
     if let Some((_, rest)) = web_origin.split_once("://") {
         if rest.contains('/') {
             problems.push(format!(
-                "http.web_origin 不能包含路径（只写 scheme://host[:port]）：{web_origin}"
+                "http.web_origin must not contain a path (use scheme://host[:port] only): {web_origin}"
             ));
         }
     }
     if axum::http::HeaderValue::from_str(&web_origin).is_err() {
-        problems.push(format!("http.web_origin 不是合法的 Origin：{web_origin}"));
+        problems.push(format!(
+            "http.web_origin is not a valid origin: {web_origin}"
+        ));
     }
 
     let sts = file.sts.map(|sts| {
         let role_arn = sts.role_arn.trim().to_owned();
         if role_arn.is_empty() {
-            problems.push("sts.role_arn 不能为空；不需要分片上传时删除整个 [sts] 段".to_owned());
+            problems.push(
+                "sts.role_arn must not be empty; remove the whole [sts] section if multipart upload is not needed"
+                    .to_owned(),
+            );
         }
         let endpoint = sts.endpoint.trim().to_owned();
         validate_http_url("sts.endpoint", &endpoint, &mut problems);
         let session_name = sts.session_name.trim().to_owned();
         if session_name.is_empty() {
-            problems.push("sts.session_name 不能为空".to_owned());
+            problems.push("sts.session_name must not be empty".to_owned());
         }
         StsSettings {
             endpoint,
@@ -507,8 +520,8 @@ fn resolve_file_config(file: FileConfig, overrides: &Overrides) -> Result<BaseCo
 
     Ok(BaseConfig {
         server: ServerSettings {
-            bind: bind.expect("已确认存在"),
-            data_dir: data_dir.expect("已确认存在"),
+            bind: bind.expect("checked above"),
+            data_dir: data_dir.expect("checked above"),
             log_level,
         },
         oss: OssSettings {
@@ -525,35 +538,39 @@ fn resolve_file_config(file: FileConfig, overrides: &Overrides) -> Result<BaseCo
 
 fn validate_log_level(value: &str, problems: &mut Vec<String>) {
     if value.is_empty() {
-        problems.push("server.log_level 不能为空".to_owned());
+        problems.push("server.log_level must not be empty".to_owned());
         return;
     }
     if let Err(error) = tracing_subscriber::EnvFilter::try_new(value) {
         problems.push(format!(
-            "server.log_level 不是合法的日志过滤表达式：{error}"
+            "server.log_level is not a valid log filter expression: {error}"
         ));
     }
 }
 
 fn validate_http_url(field: &str, value: &str, problems: &mut Vec<String>) {
     if value.is_empty() {
-        problems.push(format!("{field} 不能为空"));
+        problems.push(format!("{field} must not be empty"));
         return;
     }
     if value.chars().any(char::is_whitespace) {
-        problems.push(format!("{field} 不能包含空白字符：{value}"));
+        problems.push(format!("{field} must not contain whitespace: {value}"));
         return;
     }
     let Some((scheme, rest)) = value.split_once("://") else {
-        problems.push(format!("{field} 必须以 http:// 或 https:// 开头：{value}"));
+        problems.push(format!(
+            "{field} must start with http:// or https://: {value}"
+        ));
         return;
     };
     if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
-        problems.push(format!("{field} 必须以 http:// 或 https:// 开头：{value}"));
+        problems.push(format!(
+            "{field} must start with http:// or https://: {value}"
+        ));
         return;
     }
     if rest.trim_matches('/').is_empty() {
-        problems.push(format!("{field} 缺少主机名：{value}"));
+        problems.push(format!("{field} is missing a host name: {value}"));
     }
 }
 
@@ -585,12 +602,12 @@ mod tests {
     fn temp_config_path(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("hs-config-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("创建临时目录");
+        std::fs::create_dir_all(&dir).expect("create temp dir");
         dir.join("config.toml")
     }
 
     fn parse_file(text: &str) -> FileConfig {
-        toml::from_str(text).expect("TOML 应能解析")
+        toml::from_str(text).expect("TOML should parse")
     }
 
     #[test]
@@ -605,7 +622,8 @@ mod tests {
     #[test]
     fn default_template_parses_and_matches_defaults() {
         let file = parse_file(default_config_toml());
-        let base = resolve_file_config(file, &Overrides::default()).expect("默认配置应合法");
+        let base = resolve_file_config(file, &Overrides::default())
+            .expect("default config should be valid");
 
         assert_eq!(base.server, ServerSettings::default());
         assert_eq!(base.oss.bucket, "media-home-storage");
@@ -628,7 +646,8 @@ mod tests {
             data_dir: Some(PathBuf::from("/tmp/home-storage")),
             log_level: Some("debug".to_owned()),
         };
-        let base = resolve_file_config(file, &overrides).expect("覆盖后的配置应合法");
+        let base =
+            resolve_file_config(file, &overrides).expect("overridden config should be valid");
 
         assert_eq!(base.server.bind, "127.0.0.1:18080".parse().unwrap());
         assert_eq!(base.server.data_dir, PathBuf::from("/tmp/home-storage"));
@@ -667,7 +686,7 @@ region = "cn-chengdu"
             session_name: DEFAULT_STS_SESSION_NAME.to_owned(),
         });
         let base = resolve_file_config(file.clone(), &Overrides::default()).unwrap();
-        let sts = base.sts.expect("应解析出 STS 配置");
+        let sts = base.sts.expect("STS config should be parsed");
         assert_eq!(sts.role_arn, "acs:ram::123:role/home-storage-uploader");
         assert_eq!(sts.endpoint, DEFAULT_STS_ENDPOINT);
         assert_eq!(sts.session_name, DEFAULT_STS_SESSION_NAME);
@@ -723,7 +742,7 @@ session_name = ""
             "sts.endpoint",
             "sts.session_name",
         ] {
-            assert!(rendered.contains(field), "缺少 {field}：{rendered}");
+            assert!(rendered.contains(field), "missing {field}: {rendered}");
         }
     }
 
@@ -753,7 +772,10 @@ region = "cn-chengdu"
         ));
         let _ = std::fs::remove_file(&path);
         let error = load_base_config(&path, &Overrides::default()).unwrap_err();
-        assert!(error.to_string().contains("读取配置文件失败"), "{error}");
+        assert!(
+            error.to_string().contains("failed to read config file"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -771,9 +793,12 @@ region = "cn-chengdu"
     fn secrets_missing_lists_all_names() {
         let error = secrets_from(|_| None).unwrap_err();
         let rendered = error.to_string();
-        assert!(rendered.contains("缺少必需的环境变量"), "{rendered}");
+        assert!(
+            rendered.contains("missing required environment variables"),
+            "{rendered}"
+        );
         for name in SECRET_ENV_NAMES {
-            assert!(rendered.contains(name), "缺少 {name}：{rendered}");
+            assert!(rendered.contains(name), "missing {name}: {rendered}");
         }
     }
 
@@ -782,7 +807,7 @@ region = "cn-chengdu"
         let error = secrets_from(|_| Some("   ".to_owned())).unwrap_err();
         let rendered = error.to_string();
         for name in SECRET_ENV_NAMES {
-            assert!(rendered.contains(name), "缺少 {name}：{rendered}");
+            assert!(rendered.contains(name), "missing {name}: {rendered}");
         }
     }
 

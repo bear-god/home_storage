@@ -135,7 +135,7 @@ pub async fn list_files(
             None | Some("") => None,
             Some(raw) => {
                 let cursor = Cursor::decode(raw)
-                    .map_err(|_| ApiError::bad_request("invalid_cursor", "游标非法"))?;
+                    .map_err(|_| ApiError::bad_request("invalid_cursor", "invalid cursor"))?;
                 Some((cursor.sort_ts, cursor.id))
             }
         };
@@ -382,7 +382,10 @@ mod tests {
         let url = items[0]["url"].as_str().unwrap();
         assert!(url.starts_with("https://media-home-storage.beargod.cool/originals/"));
         assert!(url.contains("auth_key="), "{url}");
-        assert!(items[0]["thumb_url"].is_null(), "没有缩略图时应当为 null");
+        assert!(
+            items[0]["thumb_url"].is_null(),
+            "thumb_url should be null when there is no thumbnail"
+        );
         assert_eq!(items[0]["uploaded_by"]["username"], "mom");
     }
 
@@ -404,7 +407,7 @@ mod tests {
         assert_eq!(
             ids,
             ["uploaded-earlier-shot-later", "uploaded-later-shot-earlier"],
-            "排序应当以 taken_at 为准，而不是 created_at"
+            "sorted by taken_at, not created_at"
         );
     }
 
@@ -475,7 +478,10 @@ mod tests {
         let (status, body) = post(&ctx, "/api/files/f1/purge", json!({})).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(body["error"]["code"], "forbidden");
-        assert!(ctx.store.contains("originals/2026/12/f1"), "不该删对象");
+        assert!(
+            ctx.store.contains("originals/2026/12/f1"),
+            "object must not be deleted"
+        );
     }
 
     #[tokio::test]

@@ -25,19 +25,22 @@ impl MemoryObjectStore {
     pub fn put(&self, meta: ObjectMeta) {
         self.objects
             .lock()
-            .expect("内存对象存储的锁未被毒化")
+            .expect("in-memory object store lock poisoned")
             .insert(meta.key.clone(), meta);
     }
 
     pub fn contains(&self, key: &str) -> bool {
         self.objects
             .lock()
-            .expect("内存对象存储的锁未被毒化")
+            .expect("in-memory object store lock poisoned")
             .contains_key(key)
     }
 
     pub fn len(&self) -> usize {
-        self.objects.lock().expect("内存对象存储的锁未被毒化").len()
+        self.objects
+            .lock()
+            .expect("in-memory object store lock poisoned")
+            .len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -51,7 +54,7 @@ impl ObjectStore for MemoryObjectStore {
         Ok(self
             .objects
             .lock()
-            .expect("内存对象存储的锁未被毒化")
+            .expect("in-memory object store lock poisoned")
             .get(key)
             .cloned())
     }
@@ -60,11 +63,11 @@ impl ObjectStore for MemoryObjectStore {
         // 删除不存在的对象也是成功——契约要求幂等。
         self.objects
             .lock()
-            .expect("内存对象存储的锁未被毒化")
+            .expect("in-memory object store lock poisoned")
             .remove(key);
         self.contents
             .lock()
-            .expect("内存对象存储的锁未被毒化")
+            .expect("in-memory object store lock poisoned")
             .remove(key);
         Ok(())
     }
@@ -73,7 +76,7 @@ impl ObjectStore for MemoryObjectStore {
         Ok(self
             .objects
             .lock()
-            .expect("内存对象存储的锁未被毒化")
+            .expect("in-memory object store lock poisoned")
             .range(prefix.to_owned()..)
             .take_while(|(key, _)| key.starts_with(prefix))
             .map(|(_, meta)| meta.clone())
@@ -90,7 +93,7 @@ impl ObjectStore for MemoryObjectStore {
         if let Some(bytes) = self
             .contents
             .lock()
-            .expect("内存对象存储的锁未被毒化")
+            .expect("in-memory object store lock poisoned")
             .get(key)
         {
             let mut out = bytes.clone();
@@ -118,11 +121,11 @@ impl ObjectStore for MemoryObjectStore {
         };
         self.objects
             .lock()
-            .expect("内存对象存储的锁未被毒化")
+            .expect("in-memory object store lock poisoned")
             .insert(key.to_owned(), meta);
         self.contents
             .lock()
-            .expect("内存对象存储的锁未被毒化")
+            .expect("in-memory object store lock poisoned")
             .insert(key.to_owned(), body);
         Ok(())
     }
@@ -231,6 +234,10 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(prefix, vec![1, 2], "应读回真实内容并截断");
+        assert_eq!(
+            prefix,
+            vec![1, 2],
+            "must read back real content and truncate"
+        );
     }
 }

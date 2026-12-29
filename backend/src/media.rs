@@ -105,7 +105,7 @@ mod tests {
     #[test]
     fn whitelist_matches_the_decision() {
         for allowed in ALLOWED_TYPES {
-            assert!(is_allowed_type(allowed), "{allowed} 应当被允许");
+            assert!(is_allowed_type(allowed), "{allowed} must be allowed");
         }
         for denied in [
             "text/html",
@@ -115,7 +115,7 @@ mod tests {
             "application/x-msdownload",
             "",
         ] {
-            assert!(!is_allowed_type(denied), "{denied} 不该被允许");
+            assert!(!is_allowed_type(denied), "{denied} must not be allowed");
         }
     }
 

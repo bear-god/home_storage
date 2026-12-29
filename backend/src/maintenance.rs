@@ -160,10 +160,13 @@ mod tests {
         let now = STALE_AFTER_MS + 1_000;
         let handled = expire_stale(&pool, &store, now).await.unwrap();
         assert_eq!(handled, 1);
-        assert!(!store.contains("originals/2026/12/f1"), "对象应被删除");
+        assert!(
+            !store.contains("originals/2026/12/f1"),
+            "object must be deleted"
+        );
 
         let row = store::find_file(&pool, "f1").await.unwrap().unwrap();
-        assert_eq!(row.status, "expired", "行要保留做审计");
+        assert_eq!(row.status, "expired", "row must be kept for audit");
     }
 
     #[tokio::test]
@@ -201,7 +204,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(handled, 1);
-        assert!(store.is_empty(), "对象与缩略图都应被删掉");
+        assert!(store.is_empty(), "objects and thumbnails must be deleted");
         assert!(store::find_file(&pool, "f1").await.unwrap().is_none());
     }
 

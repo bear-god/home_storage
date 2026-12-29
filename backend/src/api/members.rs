@@ -60,10 +60,16 @@ fn member_json(member: &store::Member) -> Value {
 fn validate_username(raw: &str) -> Result<String, ApiError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err(ApiError::bad_request("invalid_username", "用户名不能为空"));
+        return Err(ApiError::bad_request(
+            "invalid_username",
+            "username cannot be empty",
+        ));
     }
     if trimmed.chars().count() > MAX_USERNAME_LEN {
-        return Err(ApiError::bad_request("invalid_username", "用户名过长"));
+        return Err(ApiError::bad_request(
+            "invalid_username",
+            "username too long",
+        ));
     }
     Ok(trimmed.to_owned())
 }
@@ -72,7 +78,7 @@ fn validate_password(raw: &str) -> Result<(), ApiError> {
     if raw.chars().count() < MIN_PASSWORD_LEN {
         return Err(ApiError::bad_request(
             "weak_password",
-            format!("密码至少 {MIN_PASSWORD_LEN} 位"),
+            format!("password must be at least {MIN_PASSWORD_LEN} characters"),
         ));
     }
     Ok(())
@@ -82,14 +88,14 @@ fn validate_password(raw: &str) -> Result<(), ApiError> {
 async fn hash_in_background(raw: String) -> Result<String, ApiError> {
     tokio::task::spawn_blocking(move || password::hash_password(&raw))
         .await
-        .map_err(|_| ApiError::internal("密码哈希任务失败"))?
-        .map_err(|_| ApiError::internal("密码哈希失败"))
+        .map_err(|_| ApiError::internal("password hashing task failed"))?
+        .map_err(|_| ApiError::internal("password hashing failed"))
 }
 
 async fn verify_in_background(raw: String, stored: String) -> Result<bool, ApiError> {
     tokio::task::spawn_blocking(move || password::verify_password(&raw, &stored))
         .await
-        .map_err(|_| ApiError::internal("密码校验任务失败"))
+        .map_err(|_| ApiError::internal("password verification task failed"))
 }
 
 pub async fn list_members(
@@ -117,11 +123,14 @@ pub async fn create_member(
         .await?
         .is_some()
     {
-        return Err(ApiError::conflict("username_taken", "这个用户名已经被占用"));
+        return Err(ApiError::conflict(
+            "username_taken",
+            "username already taken",
+        ));
     }
 
     let hash = hash_in_background(body.password).await?;
-    let id = token::generate().map_err(|_| ApiError::internal("生成 id 失败"))?;
+    let id = token::generate().map_err(|_| ApiError::internal("failed to generate id"))?;
 
     match store::create_member(
         &state.db,
@@ -136,14 +145,17 @@ pub async fn create_member(
         Ok(()) => {}
         // 并发建号时先查后插会漏，靠 UNIQUE 约束兜底。
         Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
-            return Err(ApiError::conflict("username_taken", "这个用户名已经被占用"));
+            return Err(ApiError::conflict(
+                "username_taken",
+                "username already taken",
+            ));
         }
         Err(other) => return Err(other.into()),
     }
 
     let member = store::find_member_by_id(&state.db, &id)
         .await?
-        .ok_or_else(|| ApiError::internal("成员创建后查不到"))?;
+        .ok_or_else(|| ApiError::internal("member not found after creation"))?;
 
     Ok((StatusCode::CREATED, Json(member_json(&member))))
 }
@@ -170,7 +182,7 @@ pub async fn update_member(
             if remaining <= 1 {
                 return Err(ApiError::conflict(
                     "last_admin",
-                    "这是最后一个可用管理员，不能禁用",
+                    "cannot disable the last active admin",
                 ));
             }
         }
@@ -485,7 +497,7 @@ mod tests {
         assert_eq!(
             status,
             StatusCode::UNAUTHORIZED,
-            "被禁用的成员应当立刻无法访问"
+            "disabled member must lose access immediately"
         );
     }
 

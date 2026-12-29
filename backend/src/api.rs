@@ -55,8 +55,8 @@ impl AppState {
 pub(crate) async fn test_state() -> (AppState, Arc<crate::objects::memory::MemoryObjectStore>) {
     let pool = crate::db::connect_with("sqlite::memory:", 1)
         .await
-        .expect("打开内存库");
-    crate::db::migrate(&pool).await.expect("跑迁移");
+        .expect("open in-memory database");
+    crate::db::migrate(&pool).await.expect("run migrations");
     let store = Arc::new(crate::objects::memory::MemoryObjectStore::new());
     let state = AppState::new(
         pool,
@@ -88,15 +88,19 @@ impl ApiError {
     }
 
     pub fn unauthenticated() -> Self {
-        Self::new(StatusCode::UNAUTHORIZED, "unauthenticated", "请先登录")
+        Self::new(
+            StatusCode::UNAUTHORIZED,
+            "unauthenticated",
+            "login required",
+        )
     }
 
     pub fn forbidden() -> Self {
-        Self::new(StatusCode::FORBIDDEN, "forbidden", "没有权限")
+        Self::new(StatusCode::FORBIDDEN, "forbidden", "permission denied")
     }
 
     pub fn not_found() -> Self {
-        Self::new(StatusCode::NOT_FOUND, "not_found", "找不到该资源")
+        Self::new(StatusCode::NOT_FOUND, "not_found", "not found")
     }
 
     pub fn conflict(code: &'static str, message: impl Into<String>) -> Self {
@@ -108,7 +112,7 @@ impl ApiError {
             StatusCode::TOO_MANY_REQUESTS,
             "rate_limited",
             format!(
-                "尝试过于频繁，请 {} 秒后再试",
+                "too many attempts, retry in {} seconds",
                 // `i64::div_ceil` 在稳定版里还没 stabilized（只有无符号整型有），手写向上取整。
                 retry_after_ms.saturating_add(999) / 1000
             ),
@@ -120,7 +124,7 @@ impl ApiError {
         Self::new(
             StatusCode::UNAUTHORIZED,
             "invalid_credentials",
-            "用户名或密码不正确",
+            "invalid username or password",
         )
     }
 
@@ -128,7 +132,7 @@ impl ApiError {
         Self::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             "internal",
-            "服务器内部错误",
+            "internal server error",
         )
         .with_context(context)
     }
@@ -146,7 +150,7 @@ impl From<sqlx::Error> for ApiError {
         Self::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             "internal",
-            "服务器内部错误",
+            "internal server error",
         )
     }
 }

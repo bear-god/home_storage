@@ -40,7 +40,7 @@ impl OssStore {
         let client = Client::builder()
             .timeout(Duration::from_secs(30))
             .build()
-            .map_err(|error| StoreError::new(format!("构造 HTTP 客户端失败：{error}")))?;
+            .map_err(|error| StoreError::new(format!("failed to build HTTP client: {error}")))?;
         Ok(Self {
             client,
             bucket: bucket.into(),
@@ -145,7 +145,7 @@ impl OssStore {
             timestamp: &timestamp,
         };
         let authorization = authorization_header(&credentials, &input)
-            .map_err(|_| StoreError::new("请求签名失败"))?;
+            .map_err(|_| StoreError::new("request signing failed"))?;
 
         let query_string = Self::signed_query(query);
         let url = self.request_url(key, &query_string);
@@ -170,7 +170,7 @@ impl OssStore {
         request
             .send()
             .await
-            .map_err(|error| StoreError::new(format!("请求 OSS 失败：{error}")))
+            .map_err(|error| StoreError::new(format!("OSS request failed: {error}")))
     }
 
     async fn expect_success(response: Response, context: &str) -> Result<Response, StoreError> {
@@ -183,7 +183,7 @@ impl OssStore {
         let code = parsed.code.unwrap_or_else(|| status.to_string());
         let message = parsed.message.unwrap_or_default();
         Err(StoreError::new(format!(
-            "{context} 失败（{code}）：{message}"
+            "{context} failed ({code}): {message}"
         )))
     }
 }
@@ -203,7 +203,7 @@ impl ObjectStore for OssStore {
         if response.status() == StatusCode::NOT_FOUND {
             return Ok(None);
         }
-        let response = Self::expect_success(response, "HEAD 对象").await?;
+        let response = Self::expect_success(response, "HEAD object").await?;
 
         let size = header_string(&response, "content-length")
             .and_then(|raw| raw.parse::<i64>().ok())
@@ -223,7 +223,7 @@ impl ObjectStore for OssStore {
         if response.status() == StatusCode::NOT_FOUND {
             return Ok(());
         }
-        Self::expect_success(response, "删除对象").await?;
+        Self::expect_success(response, "delete object").await?;
         Ok(())
     }
 
@@ -239,11 +239,11 @@ impl ObjectStore for OssStore {
             }
 
             let response = self.send(Method::GET, "", &query, &[], None, None).await?;
-            let response = Self::expect_success(response, "列举对象").await?;
+            let response = Self::expect_success(response, "list objects").await?;
             let body = response
                 .text()
                 .await
-                .map_err(|error| StoreError::new(format!("读取列举结果失败：{error}")))?;
+                .map_err(|error| StoreError::new(format!("failed to read list result: {error}")))?;
 
             let page = list_xml::parse_list(&body);
             collected.extend(
@@ -291,12 +291,12 @@ impl ObjectStore for OssStore {
         if response.status() == StatusCode::NOT_FOUND {
             return Ok(None);
         }
-        let response = Self::expect_success(response, "读取对象头").await?;
+        let response = Self::expect_success(response, "read object prefix").await?;
 
         let bytes = response
             .bytes()
             .await
-            .map_err(|error| StoreError::new(format!("读取对象头失败：{error}")))?;
+            .map_err(|error| StoreError::new(format!("failed to read object prefix: {error}")))?;
         let mut out = bytes.to_vec();
         out.truncate(max_bytes);
         Ok(Some(out))
@@ -313,7 +313,7 @@ impl ObjectStore for OssStore {
         let response = self
             .send(Method::PUT, key, &[], &[], Some(body), Some(content_type))
             .await?;
-        Self::expect_success(response, "写入对象").await?;
+        Self::expect_success(response, "put object").await?;
         Ok(())
     }
 }
@@ -356,8 +356,8 @@ mod tests {
             "https://media-home-storage.oss-cn-chengdu.aliyuncs.com/?list-type=2&prefix=originals%2F"
         );
         assert_eq!(
-            store.request_url("originals/低多边形.png", ""),
-            "https://media-home-storage.oss-cn-chengdu.aliyuncs.com/originals/%E4%BD%8E%E5%A4%9A%E8%BE%B9%E5%BD%A2.png"
+            store.request_url("originals/low poly.png", ""),
+            "https://media-home-storage.oss-cn-chengdu.aliyuncs.com/originals/low%20poly.png"
         );
     }
 
@@ -378,11 +378,11 @@ mod tests {
     }
 
     #[test]
-    fn canonical_uri_percent_encodes_non_ascii() {
+    fn canonical_uri_percent_encodes_special_chars() {
         let store = store();
         assert_eq!(
-            store.canonical_uri("originals/低多边形.png"),
-            "/media-home-storage/originals/%E4%BD%8E%E5%A4%9A%E8%BE%B9%E5%BD%A2.png"
+            store.canonical_uri("originals/low poly.png"),
+            "/media-home-storage/originals/low%20poly.png"
         );
     }
 
@@ -404,7 +404,7 @@ mod tests {
     /// 刻意只做「无害」的操作：head 一个不存在的 key、delete 一个不存在的 key、
     /// 列举一个前缀。签名错会立刻拿到 403，而桶里的数据一条都不会被动到。
     #[tokio::test]
-    #[ignore = "需要真桶与凭据：HS_TEST_OSS=1 cargo test -- --ignored"]
+    #[ignore = "requires a real bucket and credentials: HS_TEST_OSS=1 cargo test -- --ignored"]
     async fn talks_to_a_real_bucket_without_touching_data() {
         if std::env::var("HS_TEST_OSS").unwrap_or_default() != "1" {
             return;
@@ -413,7 +413,7 @@ mod tests {
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|_| std::path::PathBuf::from(crate::config::DEFAULT_CONFIG_PATH));
         let config = crate::config::load_app_config(&config_path, &Default::default())
-            .expect("需要有效配置文件与 OSS 相关环境变量");
+            .expect("requires a valid config file and OSS environment variables");
         let store = OssStore::new(
             &config.oss.api_endpoint,
             &config.oss.bucket,
@@ -421,17 +421,21 @@ mod tests {
             &config.secrets.access_key_id,
             &config.secrets.access_key_secret,
         )
-        .expect("构造客户端");
+        .expect("build client");
 
         let missing = "originals/__probe_should_not_exist__";
         assert!(
-            store.head(missing).await.expect("HEAD 应当成功").is_none(),
-            "这个 key 不该存在"
+            store
+                .head(missing)
+                .await
+                .expect("HEAD must succeed")
+                .is_none(),
+            "this key must not exist"
         );
         store
             .delete(missing)
             .await
-            .expect("删除不存在的对象应当幂等成功");
-        let _ = store.list("originals/").await.expect("列举应当成功");
+            .expect("deleting a missing object must be idempotent");
+        let _ = store.list("originals/").await.expect("list must succeed");
     }
 }

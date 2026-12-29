@@ -22,11 +22,13 @@ pub enum PolicyError {
 impl std::fmt::Display for PolicyError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            PolicyError::UnsafeValue { field } => write!(f, "字段 {field} 含非法字符"),
-            PolicyError::InvalidLength { declared } => {
-                write!(f, "申报大小必须为正，实际 {declared}")
+            PolicyError::UnsafeValue { field } => {
+                write!(f, "field {field} contains unsafe characters")
             }
-            PolicyError::InvalidTimestamp => f.write_str("时间戳格式非法"),
+            PolicyError::InvalidLength { declared } => {
+                write!(f, "declared size must be positive, got {declared}")
+            }
+            PolicyError::InvalidTimestamp => f.write_str("invalid timestamp format"),
         }
     }
 }
@@ -219,7 +221,7 @@ mod tests {
             .iter()
             .find(|(name, _)| name == "x-oss-signature")
             .map(|(_, value)| value.as_str())
-            .expect("必须有 x-oss-signature");
+            .expect("must have x-oss-signature");
         assert_eq!(signature, GOLDEN_SIGNATURE);
     }
 
@@ -238,12 +240,12 @@ mod tests {
         ] {
             assert!(
                 form.fields.iter().any(|(name, _)| name == required),
-                "表单缺少 {required}"
+                "form is missing {required}"
             );
         }
         assert!(
             !form.fields.iter().any(|(name, _)| name == "file"),
-            "file 必须由调用方追加在最后，不能出现在这里"
+            "file must be appended last by the caller and must not appear here"
         );
     }
 
@@ -255,7 +257,7 @@ mod tests {
         let policy = build_policy(&params).unwrap();
         assert!(
             policy.contains(r#"["content-length-range",7,7]"#),
-            "policy 未把大小钉死：{policy}"
+            "policy does not pin the size: {policy}"
         );
     }
 
@@ -299,7 +301,7 @@ mod tests {
             assert_eq!(
                 build_policy(&params),
                 Err(PolicyError::UnsafeValue { field }),
-                "{field} 应当被拒收"
+                "{field} must be rejected"
             );
         }
     }
@@ -319,6 +321,9 @@ mod tests {
         let a = post_form(&golden_params(), "secret-a", "https://e").unwrap();
         let b = post_form(&golden_params(), "secret-b", "https://e").unwrap();
         assert_ne!(a.fields, b.fields);
-        assert_eq!(a.policy_base64, b.policy_base64, "policy 本身不随密钥变化");
+        assert_eq!(
+            a.policy_base64, b.policy_base64,
+            "policy itself must not depend on the secret"
+        );
     }
 }

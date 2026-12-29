@@ -170,10 +170,10 @@ mod tests {
 
     #[test]
     fn parses_error_bodies() {
-        let xml = "<Error><Code>SignatureDoesNotMatch</Code><Message>签名不匹配</Message></Error>";
+        let xml = "<Error><Code>SignatureDoesNotMatch</Code><Message>signature mismatch</Message></Error>";
         let error = parse_error(xml);
         assert_eq!(error.code.as_deref(), Some("SignatureDoesNotMatch"));
-        assert_eq!(error.message.as_deref(), Some("签名不匹配"));
+        assert_eq!(error.message.as_deref(), Some("signature mismatch"));
     }
 
     #[test]

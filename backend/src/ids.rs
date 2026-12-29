@@ -13,7 +13,7 @@ pub struct IdError;
 
 impl std::fmt::Display for IdError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("无法从操作系统获取随机数")
+        f.write_str("failed to get randomness from the OS")
     }
 }
 
@@ -61,7 +61,10 @@ mod tests {
     fn has_ulid_shape() {
         let id = from_parts(1_767_225_600_000, &fixed(0));
         assert_eq!(id.len(), ID_LEN);
-        assert!(id.bytes().all(|b| CROCKFORD.contains(&b)), "非法字符：{id}");
+        assert!(
+            id.bytes().all(|b| CROCKFORD.contains(&b)),
+            "invalid character: {id}"
+        );
     }
 
     #[test]
@@ -69,7 +72,10 @@ mod tests {
         // 128 位值塞进 130 位的空间，首位只能取 0..7，也就是 '0'..'7'。
         for seed in 0..=255u8 {
             let id = from_parts(1_767_225_600_000, &fixed(seed));
-            assert!((b'0'..=b'7').contains(&id.as_bytes()[0]), "首位越界：{id}");
+            assert!(
+                (b'0'..=b'7').contains(&id.as_bytes()[0]),
+                "first char out of range: {id}"
+            );
         }
     }
 
@@ -77,7 +83,7 @@ mod tests {
     fn sorts_by_timestamp_lexicographically() {
         let early = from_parts(1_000_000_000_000, &fixed(0));
         let late = from_parts(1_000_000_001_000, &fixed(0));
-        assert!(early < late, "{early} 应当排在 {late} 之前");
+        assert!(early < late, "{early} must sort before {late}");
     }
 
     #[test]

@@ -120,7 +120,7 @@ pub async fn login(
                 ApiError::new(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "internal",
-                    "服务器内部错误",
+                    "internal server error",
                 )
             })?;
 
@@ -136,7 +136,7 @@ pub async fn login(
         ApiError::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             "internal",
-            "服务器内部错误",
+            "internal server error",
         )
     })?;
     let user_agent = headers
@@ -162,7 +162,7 @@ pub async fn login(
 
     response.headers_mut().insert(
         header::SET_COOKIE,
-        HeaderValue::from_str(&cookie_value).expect("cookie 值一定可转为 HeaderValue"),
+        HeaderValue::from_str(&cookie_value).expect("cookie value must be a valid HeaderValue"),
     );
     Ok(response)
 }
@@ -189,7 +189,8 @@ pub async fn logout(
     let mut response = StatusCode::NO_CONTENT.into_response();
     response.headers_mut().insert(
         header::SET_COOKIE,
-        HeaderValue::from_str(&cookie::clear_cookie()).expect("cookie 值一定可转为 HeaderValue"),
+        HeaderValue::from_str(&cookie::clear_cookie())
+            .expect("cookie value must be a valid HeaderValue"),
     );
     Ok(response)
 }

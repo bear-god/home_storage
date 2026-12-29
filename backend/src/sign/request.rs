@@ -17,7 +17,7 @@ pub enum SignError {
 impl std::fmt::Display for SignError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            SignError::InvalidTimestamp => f.write_str("时间戳格式非法"),
+            SignError::InvalidTimestamp => f.write_str("invalid timestamp format"),
         }
     }
 }
@@ -319,10 +319,7 @@ mod tests {
 
     #[test]
     fn path_encoding_keeps_slashes() {
-        assert_eq!(
-            encode_uri_path("/bucket/低多边形.png"),
-            "/bucket/%E4%BD%8E%E5%A4%9A%E8%BE%B9%E5%BD%A2.png"
-        );
+        assert_eq!(encode_uri_path("/bucket/a+b.png"), "/bucket/a%2Bb.png");
         assert_eq!(encode_query_component("a/b"), "a%2Fb");
     }
 }

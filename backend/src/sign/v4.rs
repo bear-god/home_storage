@@ -22,8 +22,8 @@ pub const REQUEST_VERSION: &str = "aliyun_v4_request";
 pub fn to_hex(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
-        out.push(char::from_digit(u32::from(byte >> 4), 16).expect("高位半字节"));
-        out.push(char::from_digit(u32::from(byte & 0x0f), 16).expect("低位半字节"));
+        out.push(char::from_digit(u32::from(byte >> 4), 16).expect("high nibble"));
+        out.push(char::from_digit(u32::from(byte & 0x0f), 16).expect("low nibble"));
     }
     out
 }
@@ -33,7 +33,7 @@ pub fn sha256_hex(data: &[u8]) -> String {
 }
 
 fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
-    let mut mac = HmacSha256::new_from_slice(key).expect("HMAC 接受任意长度密钥");
+    let mut mac = HmacSha256::new_from_slice(key).expect("HMAC accepts keys of any length");
     mac.update(message);
     let bytes = mac.finalize().into_bytes();
     let mut out = [0u8; 32];
@@ -94,12 +94,12 @@ mod tests {
 
     fn from_hex(text: &str) -> Vec<u8> {
         let bytes = text.as_bytes();
-        assert!(bytes.len().is_multiple_of(2), "十六进制长度必须是偶数");
+        assert!(bytes.len().is_multiple_of(2), "hex length must be even");
         bytes
             .chunks(2)
             .map(|pair| {
-                let hi = char::from(pair[0]).to_digit(16).expect("十六进制字符");
-                let lo = char::from(pair[1]).to_digit(16).expect("十六进制字符");
+                let hi = char::from(pair[0]).to_digit(16).expect("hex digit");
+                let lo = char::from(pair[1]).to_digit(16).expect("hex digit");
                 ((hi << 4) | lo) as u8
             })
             .collect()
