@@ -9,6 +9,8 @@
 //! - [`media`] / [`ids`] / [`timefmt`]：上传链路的纯规则（#12、#8）
 //! - [`auth`] / [`api`]：登录、会话、上传票据与 HTTP 层（#10、#12、#17、#19）
 
+#![deny(missing_docs)]
+
 pub mod api;
 pub mod auth;
 pub mod cli;

@@ -2,6 +2,8 @@
 //!
 //! 业务逻辑都在 [`home_storage_backend`] 库里，这样集成测试可以直接复用 `app(state)`。
 
+#![deny(missing_docs)]
+
 use std::sync::Arc;
 
 use clap::Parser;
