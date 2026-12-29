@@ -50,12 +50,12 @@ describe('buildUrl', () => {
 describe('parseApiError', () => {
   it('取出服务端给的 code 与 message', () => {
     const error = parseApiError(409, {
-      error: { code: 'upload_not_visible', message: '对象还没落到存储上' },
+      error: { code: 'upload_not_visible', message: 'object not stored yet' },
     })
     expect(error).toBeInstanceOf(ApiError)
     expect(error.status).toBe(409)
     expect(error.code).toBe('upload_not_visible')
-    expect(error.message).toBe('对象还没落到存储上')
+    expect(error.message).toBe('object not stored yet')
   })
 
   it('响应体不是预期形状时也要给出可读的错误', () => {
@@ -100,12 +100,12 @@ describe('apiFetch', () => {
 
   it('非 2xx 抛 ApiError', async () => {
     mockFetch(() =>
-      jsonResponse({ error: { code: 'forbidden', message: '没有权限' } }, 403),
+      jsonResponse({ error: { code: 'forbidden', message: 'permission denied' } }, 403),
     )
     await expect(apiFetch('/api/members')).rejects.toMatchObject({
       status: 403,
       code: 'forbidden',
-      message: '没有权限',
+      message: 'permission denied',
     })
   })
 
@@ -126,13 +126,13 @@ describe('apiFetch', () => {
     const listener = vi.fn()
     setUnauthorizedListener(listener)
     mockFetch(() =>
-      jsonResponse({ error: { code: 'unauthenticated', message: '请先登录' } }, 401),
+      jsonResponse({ error: { code: 'unauthenticated', message: 'login required' } }, 401),
     )
     await expect(apiFetch('/api/files')).rejects.toMatchObject({ status: 401 })
     expect(listener).toHaveBeenCalledTimes(1)
 
     mockFetch(() =>
-      jsonResponse({ error: { code: 'invalid_credentials', message: '不对' } }, 401),
+      jsonResponse({ error: { code: 'invalid_credentials', message: 'invalid username or password' } }, 401),
     )
     await expect(login('mom', 'bad')).rejects.toMatchObject({ status: 401 })
     await expect(
