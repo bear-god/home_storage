@@ -16,11 +16,12 @@
      仍不行就把基础镜像拉到自己的 ACR 再改 Dockerfile 的 `FROM`。
 - ACR 个人版单次构建超时 30 分钟；日志顶部会打印 fetch 到的 commit，确认是目标 main 提交。
 
-### ECS `docker compose pull` 失败：`Get "https://registry-1.docker.io/v2/": context deadline exceeded` / `connection refused`
+### ECS 拉取镜像失败：`Get "https://registry-1.docker.io/v2/": context deadline exceeded` / `connection refused`
 
-- **现象**：`app` 镜像从 ACR 拉取成功，但 `caddy:2-alpine` 失败。
-- **原因**：ECS 直连 Docker Hub 不稳定/不可达。
-- **解决**：ACR 控制台 → 镜像工具 → 镜像加速器 复制专属地址，写入 ECS
+- **现象**：`docker compose pull` 拉取 `app` 镜像失败，或拉取其他 Docker Hub 镜像失败。
+- **原因**：`.env` 的 `HS_IMAGE` 未指向 ACR 镜像，或 ECS 直连 Docker Hub 不稳定/不可达。
+- **解决**：确认 `HS_IMAGE` 是 ACR 镜像完整地址（见 [deploy.md](deploy.md)）；如需拉取 Docker Hub 公开镜像，
+  在 ACR 控制台 → 镜像工具 → 镜像加速器 复制专属地址，写入 ECS
   `/etc/docker/daemon.json` 的 `registry-mirrors`（与日志轮转合并），`sudo systemctl restart docker`，
   `docker info | grep -A3 'Registry Mirrors'` 确认后重新 `docker compose pull`。
   示例见 [deploy.md](deploy.md)。
@@ -113,8 +114,8 @@
 - 同一客户端 key 每 60 秒最多 10 次登录；连续失败 5 次后指数退避（1s 起，上限 30s），成功登录清零；
   **不锁账户**。消息里会给出等待秒数。
 - 家人共用同一出口 IP 可能触发；稍等或重新登录即可。限流状态在进程内存，重启 app 会清空。
-- key 取 `X-Forwarded-For` 第一项；当前 nginx 模板的 `$proxy_add_x_forwarded_for` 可能被客户端伪造 XFF 绕过限流，
-  见 [operations.md](operations.md#客户端-ip-与限流) 的加固建议。
+- key 取 `X-Forwarded-For` 第一项；若宿主机反向代理在客户端自带值后追加（而不是覆盖），客户端可伪造 XFF
+  绕过限流，见 [operations.md](operations.md#客户端-ip-与限流) 的加固建议。
 
 ### 前端 404 / 白屏 / 资源加载失败
 
@@ -126,46 +127,32 @@
 - `Content-Encoding` 没有压缩：ESA 只压缩约 1 KB–10 MB 的文本类文件，`index.html` 仅 406 字节不会压缩；
   确认资源类型是 JS/CSS，且源站没有返回 `Content-Encoding` / `cache-control: no-transform`。
 
-## ECS、nginx 与 Docker
+## ECS、宿主机反向代理与 Docker
 
-### `docker compose up -d` 报 `failed to bind host port 0.0.0.0:80/tcp: address already in use`
+### `docker compose up -d` 后 API 公网地址不通 / 502
 
-- **原因**：ECS 上已有宿主 nginx 占用 80（本环境还在服务 `dr.beargod.cool`）。
-- **解决**：不要停现有 nginx。使用生产主路径：
-  1. 把 `deploy/docker-compose.host-nginx.override.yml` 复制为 `/opt/home-storage/docker-compose.override.yml`
-     （禁用 caddy 服务，app 只绑定 `127.0.0.1:8080`）
-  2. 把 `deploy/nginx-hs-api.conf` 放到 `/etc/nginx/conf.d/hs-api.conf`
-  3. `sudo nginx -t && sudo systemctl reload nginx`
-  详见 [deploy.md](deploy.md)。
-- 排查占用：`sudo ss -ltnp | grep -E ':(80|443)\b'`。
-
-### `nginx: [emerg] unexpected "}" in /etc/nginx/conf.d/hs-api.conf:5`
-
-- **原因**：粘贴 heredoc 时终端/剪贴板在 `;` 前加了反斜杠（文件中变成 `\;`），或括号不配对。
-- **解决**：检查 `sudo cat /etc/nginx/conf.d/hs-api.conf`，确保第 5 行是
-  `return 301 https://$host$request_uri;`（无 `\`）。可用 base64 写入避免转义：
+- **原因**：宿主机尚未配置反向代理，或没有把 `https://hs-api.beargod.cool` 转发到 `127.0.0.1:8080`，
+  或 app 未启动。
+- **排查**：
   ```bash
-  echo '<base64>' | base64 -d | sudo tee /etc/nginx/conf.d/hs-api.conf >/dev/null
-  sudo nginx -t && sudo systemctl reload nginx
+  cd /opt/home-storage
+  docker compose ps
+  docker compose logs --tail=100 app
+  curl -sS http://127.0.0.1:8080/api/healthz   # 期望 {"ok":true}
+  sudo ss -ltnp | grep -E ':(443|8080)\b'      # 看反向代理监听与容器映射
   ```
-  或者直接 `sudo cp /opt/home-storage/deploy/nginx-hs-api.conf /etc/nginx/conf.d/hs-api.conf`。
+- **解决**：先确保容器健康且 ECS 本机 `127.0.0.1:8080` 可达；再按宿主机所选反向代理工具的文档配置
+  `hs-api.beargod.cool → 127.0.0.1:8080` 并重载。反向代理与 TLS 配置不在本仓库范围（见 [ADR-0007](../adr/0007-反向代理与-tls-由宿主机负责.md)）。
+- 502 Bad Gateway：app 未启动或上游不是 `127.0.0.1:8080`，查 `docker compose ps`、
+  `docker compose logs --tail=100 app`，以及宿主机反向代理自己的错误日志。
+- 若 `docker compose up -d` 报端口冲突：当前仓库只需要 `docker-compose.yml`；检查 `/opt/home-storage`
+  下是否残留旧的 `docker-compose.override.yml`，或宿主机上已有其他进程占用 8080。
 
-### nginx 配置不生效 / 访问 hs-api 落到默认站点
+### 宿主机 HTTPS 证书错误 / 续期后未生效
 
-- 检查 `/etc/nginx/nginx.conf` 的 `http { }` 内是否有 `include /etc/nginx/conf.d/*.conf;`
-  （本环境初始没有，已用 `sed` 或手工加在 `http {` 下一行）。
-- `sudo nginx -t` 后必须 `sudo systemctl reload nginx`。
-- 502 Bad Gateway：app 未启动或端口不是 `127.0.0.1:8080`，查 `docker compose ps`、`docker compose logs --tail=100 app`、
-  `sudo tail -n 100 /var/log/nginx/error.log`。
-
-### TLS 证书权限 / 续期后未生效
-
-- 证书路径：`/opt/home-storage/certs/api/fullchain.pem`、`privkey.pem`；私钥 `600`。
-- 续期后执行 `sudo nginx -t && sudo systemctl reload nginx`；**不要** `docker compose restart caddy`
-  （生产 caddy 已禁用，TLS 由宿主 nginx 终结）。
-- 证书剩余天数检查：`./scripts/check-cert-expiry.sh ./certs/api/fullchain.pem`。
-- 报 `permission denied: ./scripts/check-cert-expiry.sh`：脚本缺可执行位，执行 `chmod +x`（仓库已在 `4cef982` 修复）
-  或临时用 `bash ./scripts/check-cert-expiry.sh ...`。
+- API 域名的证书申请、替换、校验与重载全部由宿主机侧负责；本仓库不提供证书文件与续期脚本。
+- 先确认 `curl -sS http://127.0.0.1:8080/api/healthz` 正常，再按宿主机所选反向代理/TLS 工具的方式检查证书链与重载；
+  可用 `openssl s_client -connect hs-api.beargod.cool:443 -servername hs-api.beargod.cool` 辅助排查。
 
 ### SSH `Permission denied (publickey,password)`
 

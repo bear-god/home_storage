@@ -1,6 +1,7 @@
 # 首次部署（从零到上线）
 
-按本仓库当前的生产主路径：**阿里云 ACR 个人版构建镜像 + Arch Linux ECS + 宿主机 nginx + OSS/ESA 前端**。
+按本仓库当前的生产主路径：**阿里云 ACR 个人版构建镜像 + Arch Linux ECS 上的 Docker 容器 + OSS/ESA 前端**。
+反向代理与 TLS 由宿主机自行选择工具负责，不在仓库范围。
 前端静态站点单独见 [frontend-oss-esa.md](frontend-oss-esa.md)；上线后的当前状态见 [production.md](production.md)。
 
 > 假设你会基本的 Linux/SSH 操作，但不熟悉阿里云控制台。涉及控制台的地方写中文菜单路径与参数，
@@ -13,20 +14,18 @@
 - [ ] 一个可用的阿里云 ACR 个人版实例（或企业版仓库，命令相同但登录方式按控制台）
 - [ ] 对象存储 OSS 媒体桶（`<MEDIA_BUCKET>`，建议与 ECS 同地域 `cn-chengdu`，私有）
 - [ ] 阿里云 ESA（`beargod.cool` 站点已接入；免费版只允许 1 个站点，不能单独接入子域名站点）
-- [ ] 可申请免费 SSL 证书（阿里云数字证书管理服务）
+- [ ] 宿主机侧自行准备反向代理与 HTTPS（工具、证书与续期均由宿主机决定，仓库不包含）
 - [ ] 一个用于程序的 RAM 用户及其 AccessKey（不要用主账号 AccessKey）
 
 ## 1. 一次性云资源准备
 
-### 1.1 域名解析与 API 证书
+### 1.1 域名解析
 
 - `hs-api.beargod.cool` → A 记录指向 ECS 公网 IP `<ECS-IP>`
 - `hs.beargod.cool` → 复用 ESA 站点 `beargod.cool`，在站点内添加 `hs` 记录并开启代理（详见 [frontend-oss-esa.md](frontend-oss-esa.md)）
 
-在阿里云证书管理服务为 `hs-api.beargod.cool` 申请免费 DV 证书：
-- 下载 Nginx 格式，把 `.pem` 重命名为 `fullchain.pem`，`.key` 重命名为 `privkey.pem`
-- 后面放到 ECS `/opt/home-storage/certs/api/fullchain.pem` 与 `privkey.pem`
-- 免费证书 **90 天有效**，到期前手工续期（见 [operations.md](operations.md#证书续期)）
+`hs-api.beargod.cool` 的反向代理与 TLS 由宿主机自行选择工具并管理：证书申请/续期、配置与重载都不在本仓库范围。
+宿主机只需把 `https://hs-api.beargod.cool` 转发到 `127.0.0.1:8080`（容器默认发布地址），并正确传递客户端 IP。
 
 > `hs.beargod.cool` 的前端证书使用 ESA 的 `*.beargod.cool` 免费边缘证书即可，不用另外申请/上传。
 
@@ -196,8 +195,7 @@ docker info | grep -A3 'Registry Mirrors'
 ```
 
 > 如果 `/etc/docker/daemon.json` 已有内容，先 `cat` 后合并字段，不要直接覆盖。
-> 镜像加速器用于拉取 Docker Hub 的公开镜像（例如 `caddy:2-alpine`，如果使用 Caddy 备选方案时需要）；
-> 不配时 `caddy:2-alpine` 拉取会 `context deadline exceeded`。
+> ECS 只从 ACR 拉取 `app` 镜像；如需拉取 Docker Hub 的公开镜像，可配置镜像加速器，不配时可能 `context deadline exceeded`。
 
 ### 3.3 数据目录与部署目录
 
@@ -211,20 +209,7 @@ sudo chown -R beargod:beargod /opt/home-storage
 
 把仓库部署文件放到 `/opt/home-storage`（`git clone https://github.com/bear-god/home_storage.git /opt/home-storage`
 或只拷贝 `docker-compose.yml`、`deploy/`、`scripts/`）。
-
-API 证书放到：
-
-```
-/opt/home-storage/certs/api/fullchain.pem
-/opt/home-storage/certs/api/privkey.pem
-```
-
-权限：
-
-```bash
-sudo chown -R beargod:beargod /opt/home-storage/certs
-chmod 600 /opt/home-storage/certs/api/privkey.pem
-```
+反向代理配置、TLS 证书与私钥由宿主机侧管理，不要放进仓库目录。
 
 ## 4. 环境变量参考
 
@@ -267,7 +252,6 @@ $EDITOR deploy/home-storage.env
 cat > /opt/home-storage/.env <<'EOF'
 HS_IMAGE=<ACR实例域名>/<命名空间>/home-storage:latest
 HS_HOST_DATA_DIR=/data/home-storage
-HS_CERT_DIR=/opt/home-storage/certs
 EOF
 chmod 600 /opt/home-storage/.env
 ```
@@ -276,7 +260,6 @@ chmod 600 /opt/home-storage/.env
 |---|---|
 | `HS_IMAGE` | 必填；ACR 镜像完整地址（当前 tag 为 `latest`） |
 | `HS_HOST_DATA_DIR` | 宿主数据目录挂到容器 `/var/lib/home-storage`，即 `/data/home-storage` |
-| `HS_CERT_DIR` | 证书目录挂到容器 `/certs`（宿主 nginx 方案下 caddy 已禁用，但 compose 变量保留） |
 
 ### 4.3 前端构建变量
 
@@ -288,35 +271,23 @@ chmod 600 /opt/home-storage/.env
 - `HS_TEST_OSS=1 cargo test -- --ignored`：真桶无害连通测试（需要 `HS_OSS_BUCKET`、`HS_OSS_REGION`、`HS_OSS_ACCESS_KEY_ID`、`HS_OSS_ACCESS_KEY_SECRET`）
 - `CDN_AUTH_KEY=<HS_CDN_AUTH_KEY> python3 scripts/verify_media_domain.py check --object probes/cdn-probe.jpg`：媒体域验收（可选 `CDN_MEDIA_HOST`、`CDN_TEST_OBJECT`、`CDN_AUTH_TTL`）
 
-## 5. 配置宿主 nginx（生产主路径）
+## 5. 宿主机反向代理与 HTTPS（由宿主机决定）
 
-生产 ECS 上已有 nginx 在服务其他站点（例如 `dr.beargod.cool`），不要停它；也不启动 compose 里的 caddy 容器。
+本仓库不提供反向代理配置，也不管理 TLS 证书。宿主机可自行选择任意反向代理/TLS 工具，只需满足：
 
-1. 如果 ECS 没有 nginx，先安装：`sudo pacman -S --needed nginx && sudo systemctl enable --now nginx`
-2. 复制 compose override（禁用 caddy 服务，把 app 端口仅绑定到本机）：
-   ```bash
-   cd /opt/home-storage
-   cp deploy/docker-compose.host-nginx.override.yml docker-compose.override.yml
-   ```
-   不要给 `docker compose` 加 `--profile disabled`，否则 caddy 服务会被重新启用并占用 80/443。
-3. 放置 nginx 配置：
-   ```bash
-   sudo cp deploy/nginx-hs-api.conf /etc/nginx/conf.d/hs-api.conf
-   ```
-   确认 `/etc/nginx/nginx.conf` 的 `http { ... }` 里有：
-   ```nginx
-   include /etc/nginx/conf.d/*.conf;
-   ```
-   没有的话在 `http {` 下一行插入该句。
-4. 检查并重载：
-   ```bash
-   sudo nginx -t
-   sudo systemctl reload nginx
-   ```
-   `nginx -t` 必须成功再 reload。此配置只监听 `hs-api.beargod.cool`，不会影响同机其他 nginx 站点。
+- 对外提供 `https://hs-api.beargod.cool`，并把请求转发到 `127.0.0.1:8080`；
+- 保留原始 `Host`，并把真实客户端 IP 写入 `X-Forwarded-For`（**覆盖**客户端自带值，不要追加，
+  否则限流 key 可被伪造，见 [operations.md](operations.md#客户端-ip-与限流)）；
+- 不对外放行 8080；TLS 证书的申请、续期、配置校验与重载由宿主机侧自行运维。
 
-> Caddy 备选：`deploy/Caddyfile` 与 compose 默认的 `caddy` 服务仅作不使用宿主 nginx 的环境参考；
-> 两者不要同时占用 80/443。线上采用上面的宿主 nginx 方案。
+验证宿主机转发是否打通：
+
+```bash
+curl -sS http://127.0.0.1:8080/api/healthz   # 先在 ECS 本机确认容器
+curl -sS https://hs-api.beargod.cool/api/healthz
+```
+
+如 `/opt/home-storage` 下仍留有旧的 `docker-compose.override.yml`，请先删除；当前 compose 只需要 `docker-compose.yml`。
 
 ## 6. 启动后端
 
@@ -334,8 +305,7 @@ curl -sS https://hs-api.beargod.cool/api/healthz
 期望：
 
 - `docker compose ps` 只有 `app` 容器（`healthy` 或 `health: starting`）
-- 两个 healthz 都返回 `{"ok":true}`
-- 如出现 `caddy` 容器或 80 端口冲突，检查 `docker-compose.override.yml` 是否放置正确
+- 两个 healthz 都返回 `{"ok":true}`（公网地址需先完成第 5 节的宿主机反向代理对接）
 
 创建第一个管理员（库里已有成员时会拒绝）：
 
@@ -366,9 +336,6 @@ HS_TEST_OSS=1 cargo test --locked -- --ignored
 # 备份
 cd /opt/home-storage
 docker compose run --rm app backup
-
-# API 证书剩余天数
-./scripts/check-cert-expiry.sh ./certs/api/fullchain.pem
 ```
 
 浏览器验收：
@@ -382,4 +349,4 @@ docker compose run --rm app backup
 ## 8. 常见问题
 
 遇到报错先查 [troubleshooting.md](troubleshooting.md)；与本次验收相关的真实错误关键字都已收录。
-后续运维、备份恢复、证书续期、回滚见 [operations.md](operations.md)。
+后续运维、备份恢复、ESA 证书、回滚见 [operations.md](operations.md)。

@@ -29,7 +29,7 @@ pub struct LoginRequest {
 
 /// 取客户端 IP。
 ///
-/// 依赖反向代理（Caddy）把 `X-Forwarded-For` 写进来；直连时退化为 `unknown`，
+/// 依赖宿主机反向代理把 `X-Forwarded-For` 写进来；直连时退化为 `unknown`，
 /// 也就是所有直连请求共享一个限流桶——比完全不限流好。
 fn client_ip(headers: &HeaderMap) -> String {
     headers

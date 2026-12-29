@@ -20,7 +20,7 @@
 | **时间线界面**（按月分组、瀑布流、详情、回收站、批量操作） | ✅ | 同上 |
 | **真实 OSS 连通** | ✅ | 已连真桶验证（含 STS 分片） |
 | **浏览器实机** | ✅ | 已用真实桶 + 真实 CDN 验证上传/播放/续传 |
-| **部署** | ✅ | 已在 ECS + nginx + OSS 静态前端 + ESA 实跑 |
+| **部署** | ✅ | 已在 ECS + OSS 静态前端 + ESA 实跑 |
 
 类型检查与单测之外，真实上传、分片续传、CDN 下发、部署与备份都已在 2026-12-17 实跑验收。
 
@@ -101,7 +101,7 @@ backend/            Rust 服务
     objects/        对象存储接口与实现
     domain.rs       上传状态机
 web/                React 前端
-deploy/             环境变量模板、宿主 nginx 配置与 compose override（Caddyfile 为备选）
+deploy/             部署用环境变量模板
 docs/
   adr/              架构决策记录
   ops/              部署与运维（入口 docs/ops/README.md）
@@ -114,7 +114,7 @@ scripts/            运维脚本
 ## 文档
 
 - [术语表](GLOSSARY.md)
-- 架构决策：[0001 浏览器直传](docs/adr/0001-浏览器直传-oss.md)、[0002 读路径走 CDN 鉴权 URL](docs/adr/0002-读路径走-cdn-鉴权-url.md)、[0003 登录态用 HttpOnly Cookie](docs/adr/0003-登录态用-httpOnly-cookie.md)、[0005 媒体读链路改由 ESA 边缘函数](docs/adr/0005-媒体读链路改由-esa-边缘函数实现.md)、[0006 生产部署拓扑](docs/adr/0006-生产部署拓扑.md)
+- 架构决策：[0001 浏览器直传](docs/adr/0001-浏览器直传-oss.md)、[0002 读路径走 CDN 鉴权 URL](docs/adr/0002-读路径走-cdn-鉴权-url.md)、[0003 登录态用 HttpOnly Cookie](docs/adr/0003-登录态用-httpOnly-cookie.md)、[0005 媒体读链路改由 ESA 边缘函数](docs/adr/0005-媒体读链路改由-esa-边缘函数实现.md)、[0006 生产部署拓扑](docs/adr/0006-生产部署拓扑.md)、[0007 反向代理与 TLS 由宿主机负责](docs/adr/0007-反向代理与-tls-由宿主机负责.md)
 - [部署与运维文档](docs/ops/README.md)
 - [本地开发](docs/dev/local-setup.md)
 - [验收完成记录（2026-12-17）](docs/handoff/2026-12-17-验收完成.md)

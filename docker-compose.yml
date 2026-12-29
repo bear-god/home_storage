@@ -1,4 +1,6 @@
-# 生产部署。步骤见 docs/ops/deploy.md。
+# 服务容器：只运行 home_storage 后端，不包含反向代理或 TLS 配置。
+# 默认只把容器 8080 映射到宿主机 127.0.0.1:8080，供宿主机自行选择的反向代理访问；
+# 不要在安全组放行 8080。需要其他暴露方式时自行修改 ports。
 #
 # 镜像 tag 由发布流程决定：当前生产用 :latest；升级前固定 rollback 版本 tag，
 # 回滚与限制见 docs/ops/operations.md。部署步骤见 docs/ops/deploy.md。
@@ -10,8 +12,8 @@ services:
       - deploy/home-storage.env
     volumes:
       - ${HS_HOST_DATA_DIR:-./data}:/var/lib/home-storage
-    expose:
-      - '8080'
+    ports:
+      - '127.0.0.1:8080:8080'
     healthcheck:
       # 镜像里没有 curl，用 bash 的 /dev/tcp 探活。
       test: ['CMD-SHELL', "timeout 3 bash -c '</dev/tcp/127.0.0.1/8080' || exit 1"]
@@ -19,21 +21,3 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
-
-  caddy:
-    image: caddy:2-alpine
-    restart: unless-stopped
-    depends_on:
-      - app
-    ports:
-      - '80:80'
-      - '443:443'
-    volumes:
-      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
-      - ${HS_CERT_DIR:-./certs}:/certs:ro
-      - caddy_data:/data
-      - caddy_config:/config
-
-volumes:
-  caddy_data:
-  caddy_config:

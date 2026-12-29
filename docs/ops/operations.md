@@ -29,7 +29,7 @@ docker compose run --rm app backup
 前提：数据目录 `/data/home-storage`（容器内 `/var/lib/home-storage`），app 容器名可通过
 `docker compose ps` 确认。恢复会丢失快照时间点之后的所有改动，操作前告知家人。
 
-1. **停 app**（nginx 可继续运行，期间 API 返回 502）：
+1. **停 app**（宿主机反向代理可继续运行，期间 API 返回 502）：
    ```bash
    cd /opt/home-storage
    docker compose stop app
@@ -156,43 +156,15 @@ docker compose run --rm app backup
 - 或继续用 ACR 控制台：发布前给 Git 打 `vYYYY.MM.DD` tag，另建 Type=Tag 的构建规则，镜像版本填相同固定版本；
 - 长期生产化可考虑 ACR 企业版（支持 Commit ID/时间变量 tag、版本不可变、保留策略与 OpenAPI）。
 
-## 证书续期
+## 证书
 
-### 类型与归属
+前端 `hs.beargod.cool` 与媒体域 `media-home-storage.beargod.cool` 都复用 ESA 的 `*.beargod.cool`
+免费边缘证书，正常情况下无需操作。若收到 ESA 自动续签失败通知，可在 ESA 站点证书管理里上传自定义证书
+（`.tmp/hs-web-cert/fullchain.pem` 与 `privkey.pem` 这类文件），或为 `*.beargod.cool` 重新申请并上传。
+注意通配符不覆盖 `beargod.cool` 根域名和二级子域名。
 
-| 证书 | 位置 | 有效期/续期 |
-|---|---|---|
-| `hs-api.beargod.cool`（阿里云免费证书） | ECS `/opt/home-storage/certs/api/fullchain.pem` + `privkey.pem` | 90 天，**手工续期** |
-| `*.beargod.cool`（ESA 免费边缘证书） | ESA 站点证书管理 | 约 3 个月，ESA 到期前 30 天**自动续签**；失败会短信/邮件通知 |
-
-前端 `hs.beargod.cool` 与媒体域 `media-home-storage.beargod.cool` 都复用 `*.beargod.cool`，
-不需要在 ECS 上传前端证书。
-
-### API 证书续期
-
-1. 在阿里云证书控制台为 `hs-api.beargod.cool` 申请新免费证书，下载 Nginx 格式。
-2. 替换 ECS 上两个文件（保留权限 `600`）：
-   ```bash
-   sudo install -o beargod -g beargod -m 644 fullchain.pem /opt/home-storage/certs/api/fullchain.pem
-   sudo install -o beargod -g beargod -m 600 privkey.pem /opt/home-storage/certs/api/privkey.pem
-   ```
-3. 先测后重载（**不要** `docker compose restart caddy`，生产 caddy 已禁用，TLS 由宿主 nginx 终结）：
-   ```bash
-   sudo nginx -t && sudo systemctl reload nginx
-   curl -sS https://hs-api.beargod.cool/api/healthz
-   ```
-4. 检查剩余天数：
-   ```bash
-   cd /opt/home-storage
-   ./scripts/check-cert-expiry.sh ./certs/api/fullchain.pem
-   # 退出码 0 正常；1 剩余 <30 天或已过期；2 文件/openssl 问题
-   ```
-
-### ESA 证书
-
-正常情况下无需操作。若收到 ESA 自动续签失败通知，可在 ESA 站点证书管理里上传你申请的
-`hs.beargod.cool` 自定义证书（`.tmp/hs-web-cert/fullchain.pem` 与 `privkey.pem` 这类文件），
-或为 `*.beargod.cool` 重新申请并上传。注意通配符不覆盖 `beargod.cool` 根域名和二级子域名。
+API 域名 `hs-api.beargod.cool` 的 TLS 证书与反向代理由宿主机自行管理（见
+[ADR-0007](../adr/0007-反向代理与-tls-由宿主机负责.md)），不在本仓库运维范围。
 
 ## 客户端 IP 与限流
 
@@ -207,39 +179,24 @@ docker compose run --rm app backup
 - 仅 `POST /api/auth/login` 受限；限流状态在进程内存里，重启 app 会清零。
 - key 取请求头 `X-Forwarded-For` 的**第一项**；没有该头时全部归入 `unknown`（直连时共享一个桶）。
 
-**已知加固项**：当前 `deploy/nginx-hs-api.conf` 里是
-
-```nginx
-proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-```
-
-它会把客户端自带的 `X-Forwarded-For` 放在前面，而后端取第一项，因此客户端可以伪造该头影响限流 key
-（绕过按 IP 限流）。建议在单独的 nginx 边缘上改成：
-
-```nginx
-proxy_set_header X-Forwarded-For $remote_addr;
-```
-
-改 `/etc/nginx/conf.d/hs-api.conf` 后 `sudo nginx -t && sudo systemctl reload nginx`。
-（若前面还有 CDN/负载均衡，需要按可信代理链配置 `real_ip` / 解析真实客户端 IP；不要直接信任任意 XFF。）
+**已知加固项**：后端取 `X-Forwarded-For` 第一项作为限流 key。宿主机反向代理应把该头**覆盖**为真实客户端地址，
+而不是在客户端自带值后追加；具体配置写法取决于宿主机选择的反向代理工具。若前面还有 CDN/负载均衡，
+需要按可信代理链解析真实客户端 IP，不要直接信任任意 XFF。改完反代配置后按所选工具的方式校验并重载。
 
 家人共用同一公网出口 IP 时，10 次/60 秒的窗口可能误伤；可以让成员错开登录，或在代码中调整 `LOGIN_LIMIT`
 （当前未做环境变量化）。
 
 ## 定时任务
 
-在 ECS 的 `beargod` 用户下 `crontab -e` 添加（按需替换 `<MAIL>`；需要系统有 `mail` 命令，否则把告警改成写日志/Webhook）：
+在 ECS 的 `beargod` 用户下 `crontab -e` 添加：
 
 ```cron
 # 每天 03:00（ECS 本地时区）备份数据库到 OSS；UTC 日期决定备份文件名
 0 3 * * * cd /opt/home-storage && docker compose run --rm app backup >> $HOME/home-storage-backup.log 2>&1
-
-# 每天 09:00 检查 API 证书（剩余 <30 天退出码 1）
-0 9 * * * cd /opt/home-storage && ./scripts/check-cert-expiry.sh ./certs/api/fullchain.pem || echo "home_storage API 证书即将过期" | mail -s "证书告警" <MAIL>
 ```
 
 注意：
-- 运行 cron 的用户需要能执行 `docker`（在 `docker` 组）并能读取 `/opt/home-storage`；脚本已有可执行位。
+- 运行 cron 的用户需要能执行 `docker`（在 `docker` 组）并能读取 `/opt/home-storage`。
 - 备份日志写到 `$HOME/home-storage-backup.log`，定期看一眼或配 logrotate。
 - cron 默认时区查看 `timedatectl`；若 ECS 是 UTC，上面的本地时间按 UTC 执行。
 - ESA 证书自动续期，无需在 ECS 加检查；可定期在 ESA 控制台确认状态。
@@ -259,7 +216,7 @@ proxy_set_header X-Forwarded-For $remote_addr;
   3. 用 `CDN_AUTH_KEY=<新Key> python3 scripts/verify_media_domain.py check --object probes/cdn-probe.jpg` 验证（先跑 `selftest`）。
 - **STS 角色**：如需轮换信任/权限策略，在 RAM 控制台修改；`HS_STS_ROLE_ARN` 无需变化（ARN 不变）。
 - **ACR 登录密码**：ACR 控制台「访问凭证」重置固定密码后，ECS 上重新 `docker login` 才会更新本地凭据。
-- **TLS 私钥**：证书续期时替换；旧私钥立即失效。
+- **API TLS 证书与私钥**：由宿主机侧管理，不在仓库密钥轮换范围内。
 
 ## 日志与磁盘
 
@@ -270,10 +227,6 @@ cd /opt/home-storage
 docker compose logs --tail=100 app
 docker compose logs -f app
 
-# nginx 日志（宿主 nginx）
-sudo tail -n 100 /var/log/nginx/error.log
-sudo tail -n 100 /var/log/nginx/access.log
-
 # 磁盘与 Docker 空间
 df -h
 docker system df
@@ -281,7 +234,8 @@ du -sh /data/home-storage
 ```
 
 - 镜像更新后旧镜像会堆积：确认无 rollback 需要的旧 tag 后 `docker image prune`（注意保留本地 rollback tag）。
-- SQLite 数据在 `/data/home-storage`，备份快照上传后本地会删除；若磁盘异常增长先查 Docker 日志/镜像与 nginx 日志。
+- SQLite 数据在 `/data/home-storage`，备份快照上传后本地会删除；若磁盘异常增长先查 Docker 日志/镜像；
+  宿主机反向代理的日志由宿主机侧管理。
 - 应用进程退出/容器重启策略为 `restart: unless-stopped`；`docker compose ps` 应保持 `Up (healthy)`。
 
 ## 运维巡检清单
@@ -292,7 +246,6 @@ du -sh /data/home-storage
 - [ ] `docker compose ps` 中 app 为 running/healthy；`docker compose logs --tail=50 app` 无异常
 - [ ] `https://hs.beargod.cool` 可打开，静态资源缓存 `HIT`、入口 `BYPASS`、压缩生效
 - [ ] 最近的 `backups/db/db-YYYYMMDD.sqlite` 已在 OSS 出现且大小非零
-- [ ] API 证书剩余 >30 天（`./scripts/check-cert-expiry.sh ./certs/api/fullchain.pem` 退出码 0）
 - [ ] ESA 证书在有效期内（控制台/自动续期正常）
 - [ ] `df -h` 与 `docker system df` 无异常增长
 - [ ] 每季度：按「恢复」章节做一次恢复演练；按需跑 `verify_media_domain.py check`

@@ -17,7 +17,7 @@
 浏览器 ── JSON API ──────▶ hs-api.beargod.cool（DNS A → ECS）
                                    │ HTTPS 443
                                    ▼
-                         ECS 宿主机 nginx（同时服务 dr.beargod.cool）
+                         ECS 宿主机反向代理（工具由宿主机选择，TLS 由宿主机负责）
                                    │ http://127.0.0.1:8080
                                    ▼
                          Docker 容器 app（Rust，SQLite 在 /data/home-storage）
@@ -33,7 +33,7 @@
 | 域名 | 用途 | 指向 | 证书 | 续期 |
 |---|---|---|---|---|
 | `hs.beargod.cool` | 前端静态站点 | 复用 ESA 站点 `beargod.cool`（回源 OSS Web 桶） | ESA 免费边缘证书 `*.beargod.cool`（覆盖一级子域名） | ESA 在到期前 30 天自动续签 |
-| `hs-api.beargod.cool` | 后端 API | ECS 公网 IP（A 记录），宿主 nginx 终结 TLS | `/opt/home-storage/certs/api/{fullchain,privkey}.pem`（阿里云免费证书） | **手工续期**（90 天有效）；`scripts/check-cert-expiry.sh` 检查 |
+| `hs-api.beargod.cool` | 后端 API | ECS 公网 IP（A 记录），宿主机负责 TLS 与反向代理 | 由宿主机侧管理（不在仓库范围） | 由宿主机侧负责 |
 | `media-home-storage.beargod.cool` | 媒体读路径 | ESA 边缘函数 `media-auth-a` → 私有 OSS | ESA 证书（`*.beargod.cool` 通配） | ESA 自动续期 |
 
 说明：`*.beargod.cool` 不覆盖根域名 `beargod.cool`，也不覆盖二级子域名（如 `a.b.beargod.cool`）；
@@ -55,15 +55,14 @@
 
 ## 4. ECS 与后端
 
-- 操作系统：Arch Linux（ECS 上也已有宿主 nginx，在为 `dr.beargod.cool` 等服务）。
-- 后端：`/opt/home-storage` 下的 Docker Compose；实际只运行 **app** 容器。
-  - `docker-compose.override.yml` 由 `deploy/docker-compose.host-nginx.override.yml` 复制而来：
-    禁用 `caddy` 服务，并把 app 端口绑定为 `127.0.0.1:8080:8080`。
-  - `deploy/Caddyfile` 与 compose 里的 `caddy` 服务仅作备选，**生产未使用**。
-  - API 的 TLS 与反代由宿主 nginx 配置 `/etc/nginx/conf.d/hs-api.conf`（模板 `deploy/nginx-hs-api.conf`）负责。
+- 操作系统：Arch Linux。
+- 后端：`/opt/home-storage` 下的 Docker Compose；只运行 **app** 容器，仓库不包含反向代理配置。
+  - `docker-compose.yml` 默认把容器 8080 发布到宿主机 `127.0.0.1:8080`。
+  - API 的反向代理与 TLS 由宿主机自行选择工具并管理：将 `https://hs-api.beargod.cool` 转发到
+    `127.0.0.1:8080`；证书、配置校验、重载与日志均不在仓库范围（见 [ADR-0007](../adr/0007-反向代理与-tls-由宿主机负责.md)）。
 - 数据目录：宿主 `/data/home-storage`（属主 `10001:10001`）挂载到容器 `/var/lib/home-storage`；
   SQLite 数据库为 `home_storage.db`（WAL 模式）。
-- 容器内监听 `0.0.0.0:8080`；宿主机只暴露给 nginx 的 `127.0.0.1:8080`。
+- 容器内监听 `0.0.0.0:8080`；宿主机只在 `127.0.0.1:8080` 上提供，不对外网放行。
 - Docker daemon `/etc/docker/daemon.json`：`json-file` 日志轮转（`max-size 10m`、`max-file 3`）+ ACR 专属镜像加速器 `registry-mirrors`。
 - 事件时间线/清理任务与上传状态机都在后端进程内；没有额外 worker 或缓存服务。
 
@@ -83,15 +82,15 @@
 ## 6. 配置与安全边界
 
 - 后端环境变量位于 `/opt/home-storage/deploy/home-storage.env`（`600` 权限，不进仓库）；
-  compose 变量位于 `/opt/home-storage/.env`（`HS_IMAGE`、`HS_HOST_DATA_DIR`、`HS_CERT_DIR`）。
+  compose 变量位于 `/opt/home-storage/.env`（`HS_IMAGE`、`HS_HOST_DATA_DIR`）。
   变量全集与说明见 [deploy.md](deploy.md#4-环境变量参考)。
 - `HS_WEB_ORIGIN=https://hs.beargod.cool`：后端 CORS 只允许这个精确 Origin 携带 Cookie 访问 API。
 - 登录态是 `hs-api.beargod.cool` 的 host-only `HttpOnly; Secure; SameSite=Lax` Cookie；
   前端域名拿不到 Cookie。
 - 登录限流：每个客户端 key 每 60 秒最多 10 次尝试；连续失败 5 次后按 `2^(n-5)` 秒退避（上限 30 秒），成功后清零；
   429 统一返回 `{"error":{"code":"rate_limited","message":"尝试过于频繁，请 N 秒后再试"}}`。
-  已知注意点：后端取 `X-Forwarded-For` 的**第一项**作为 key，而当前 nginx 模板使用
-  `$proxy_add_x_forwarded_for`（会在客户端自带值后追加），存在伪造 XFF 影响限流 key 的可能；
+  已知注意点：后端取 `X-Forwarded-For` 的**第一项**作为 key；宿主机反向代理若采用「在客户端自带值后追加」
+  的写法，客户端可以伪造 XFF 影响限流 key；
   加固建议见 [operations.md](operations.md#客户端-ip-与限流)。
 - 媒体直传 CORS 在 `media-home-storage` 桶上配置：Origin `https://hs.beargod.cool`，
   Methods `GET/POST/PUT/DELETE/HEAD`，Headers `*`，Expose `ETag`，`Vary: Origin`，缓存时间 600s。
@@ -104,5 +103,5 @@
 
 - 前端 Web 桶的实际桶名（本文用 `<WEB_BUCKET>` 占位）。
 - OSS 媒体桶的生命周期规则（`AbortIncompleteMultipartUpload`、`backups/db/` 保留份数）与 CORS 是否已在控制台固化。
-- 证书到期前检查 cron 与备份 cron 是否已配置在 ECS（见 [operations.md](operations.md#定时任务)）。
+- 备份 cron 是否已配置在 ECS（见 [operations.md](operations.md#定时任务)）。
 - 镜像 tag 从 `:latest` 升级为不可变版本（CI 推 `sha-<短sha>` 或 Git tag + ACR 固定 tag 规则）属于后续改进。
