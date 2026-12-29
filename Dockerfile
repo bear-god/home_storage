@@ -17,6 +17,7 @@ RUN apt-get update \
 
 # rustls 用系统根证书；同时以非 root 运行。
 RUN useradd --system --uid 10001 --user-group --create-home home_storage \
+    && mkdir -p /etc/home-storage \
     && mkdir -p /var/lib/home-storage \
     && chown -R home_storage:home_storage /var/lib/home-storage
 
@@ -24,7 +25,6 @@ COPY --from=builder /src/target/release/home_storage /usr/local/bin/home_storage
 
 WORKDIR /app
 USER home_storage
-ENV HS_DATA_DIR=/var/lib/home-storage
 VOLUME ["/var/lib/home-storage"]
 EXPOSE 8080
 

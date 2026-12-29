@@ -8,7 +8,7 @@
 | 文档 | 用途 |
 |---|---|
 | [production.md](production.md) | **生产事实的单一来源**：拓扑、域名、桶、ECS、镜像、数据目录、CORS/限流与当前待核对项 |
-| [deploy.md](deploy.md) | 从零到上线的首次部署：阿里云资源、ACR 构建、ECS、容器启动、宿主机反向代理对接、首个管理员与验收，以及完整环境变量参考 |
+| [deploy.md](deploy.md) | 从零到上线的首次部署：阿里云资源、ACR 构建、ECS、容器启动、宿主机反向代理对接、首个管理员与验收，以及完整配置文件与密钥参考 |
 | [frontend-oss-esa.md](frontend-oss-esa.md) | 前端静态构建、OSS Web 桶、复用 ESA 站点、回源/证书/缓存/压缩规则、发布与验收 |
 | [operations.md](operations.md) | 备份与保留、恢复、升级与回滚、ESA 证书、登录限流、密钥轮换、日志磁盘与定时任务 |
 | [troubleshooting.md](troubleshooting.md) | 按「现象 → 原因 → 排查命令 → 解决」组织的真实报错与处理 |
@@ -47,12 +47,13 @@
 
 | 文件 | 作用 |
 |---|---|
-| `deploy/home-storage.env.example` | 服务端环境变量模板；复制成 `deploy/home-storage.env` 后填写，绝不进仓库 |
+| `deploy/home-storage.toml.example` | 服务端配置文件模板；复制成 `deploy/home-storage.toml` 后按需修改，或由 `home_storage config init` 生成 |
+| `deploy/home-storage.env.example` | 敏感环境变量模板（OSS AccessKey 与 `HS_CDN_AUTH_KEY`）；复制成 `deploy/home-storage.env` 后填写，绝不进仓库 |
 | `scripts/verify_media_domain.py` | 验收媒体域读链路：签名、ESA 缓存头、缓存命中、尾参不进缓存键、Range、HEAD；用法见 [deploy.md](deploy.md) |
-| `docker-compose.yml` | 只运行后端 `app` 容器；默认发布到宿主机 `127.0.0.1:8080`，反向代理与 TLS 由宿主机自行负责 |
+| `docker-compose.yml` | 只运行后端 `app` 容器；挂载 `deploy/home-storage.toml` 到容器内默认配置路径，默认发布到宿主机 `127.0.0.1:8080`，反向代理与 TLS 由宿主机自行负责 |
 
 ## 安全约定
 
-- 密钥、令牌、私钥只放本机/服务器的 `deploy/home-storage.env` 或系统凭据，绝不写进仓库、issue 或聊天记录。
-- `deploy/home-storage.env` 已被 `.gitignore` 忽略；提交前检查 `git status`。
+- 密钥、令牌、私钥只放本机/服务器的 `deploy/home-storage.env`（或系统凭据），绝不写进配置文件、仓库、issue 或聊天记录。
+- `deploy/home-storage.env` 与 `deploy/home-storage.toml` 均已被 `.gitignore` 忽略；提交前检查 `git status`。
 - 反向代理配置、TLS 证书与私钥由宿主机侧管理，不得提交进本仓库。

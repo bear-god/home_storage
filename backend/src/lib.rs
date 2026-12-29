@@ -40,7 +40,7 @@ use api::AppState;
 pub fn app(state: AppState) -> Router {
     // 前端与 API 跨源但同站（ADR-0003）：只允许配置的前端 Origin，并允许携带 Cookie。
     let web_origin = HeaderValue::from_str(&state.config.web_origin)
-        .expect("HS_WEB_ORIGIN 不是合法的 Origin（形如 https://hs.beargod.cool）");
+        .expect("http.web_origin 不是合法的 Origin（形如 https://hs.beargod.cool）");
     let cors = CorsLayer::new()
         .allow_origin(vec![web_origin])
         .allow_credentials(true)

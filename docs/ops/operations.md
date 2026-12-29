@@ -17,9 +17,9 @@ docker compose run --rm app backup
 - 同一天（UTC）重复运行会覆盖同一个 OSS key；建议每天只跑一次。
 - 应用不做保留清理；请在 OSS 控制台为 `backups/db/` 配置生命周期规则（例如保留 14 份/14 天）。
   也建议为整个桶配置 `AbortIncompleteMultipartUpload` 清理中断分片。
-- 备份依赖 `deploy/home-storage.env` 里的 6 个必填环境变量与 OSS 凭证；
+- 备份依赖 `deploy/home-storage.toml` 与 `deploy/home-storage.env` 里的 OSS 凭证（3 个环境变量）；
   RAM 身份的权限需覆盖 `backups/db/*` 的 `PutObject`（这与 STS 角色策略无关，备份用应用 AccessKey 直连 OSS）。
-- **风险**：`backup` 启动时会打开（必要时创建）`HS_DATA_DIR/home_storage.db` 并跑迁移；
+- **风险**：`backup` 启动时会打开（必要时创建）配置 `server.data_dir` 下的 `home_storage.db` 并跑迁移；
   如果 compose 的 `HS_HOST_DATA_DIR` 挂错或为空，它会「成功」上传一个空库。恢复演练时务必核对对象大小/数据。
 - 并发运行两次备份会争用同一个本地临时文件 `db-<UTC日期>.sqlite`，不要并发执行。
 - 每次大升级/改配置前手动跑一次；恢复演练至少每季度一次。
@@ -203,18 +203,19 @@ API 域名 `hs-api.beargod.cool` 的 TLS 证书与反向代理由宿主机自行
 
 ## 密钥与凭据轮换
 
-原则：先创建新凭据并验证，再停用旧凭据；任何密钥不写进仓库、issue、聊天记录；`deploy/home-storage.env` 权限保持 `600`。
+原则：先创建新凭据并验证，再停用旧凭据；任何密钥不写进配置文件、仓库、issue、聊天记录；`deploy/home-storage.env` 权限保持 `600`。
 
 - **OSS AccessKey**：RAM 控制台为 `home-storage-app` 创建新 AccessKey → 更新
   `/opt/home-storage/deploy/home-storage.env` 的 `HS_OSS_ACCESS_KEY_ID/SECRET` →
-  `cd /opt/home-storage && docker compose up -d app`（env 变更需重建容器）→ 验证上传/备份/媒体读取 →
+  `cd /opt/home-storage && docker compose up -d app`（env 变更需重建容器）→
+  `docker compose run --rm app config check` → 验证上传/备份/媒体读取 →
   在 RAM 控制台停用旧 AccessKey。
 - **HS_CDN_AUTH_KEY**（媒体 Type A 密钥）：必须与 ESA 边缘函数 `media-auth-a` 里的 `PRIVATE_KEY` 一致。
   轮换会立刻让未过期的旧签名 URL 失效（最多 12 小时），选家人不浏览时操作：
   1. 在 ESA 控制台修改 `media-auth-a` 的 `PRIVATE_KEY` 并发布；
   2. 更新 `deploy/home-storage.env` 的 `HS_CDN_AUTH_KEY`，`docker compose up -d app`；
   3. 用 `CDN_AUTH_KEY=<新Key> python3 scripts/verify_media_domain.py check --object probes/cdn-probe.jpg` 验证（先跑 `selftest`）。
-- **STS 角色**：如需轮换信任/权限策略，在 RAM 控制台修改；`HS_STS_ROLE_ARN` 无需变化（ARN 不变）。
+- **STS 角色**：如需轮换信任/权限策略，在 RAM 控制台修改；`deploy/home-storage.toml` 的 `[sts].role_arn` 无需变化（ARN 不变）。
 - **ACR 登录密码**：ACR 控制台「访问凭证」重置固定密码后，ECS 上重新 `docker login` 才会更新本地凭据。
 - **API TLS 证书与私钥**：由宿主机侧管理，不在仓库密钥轮换范围内。
 

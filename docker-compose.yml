@@ -1,4 +1,6 @@
 # 服务容器：只运行 home_storage 后端，不包含反向代理或 TLS 配置。
+# 非敏感配置来自只读挂载的 deploy/home-storage.toml，默认路径为容器内
+# /etc/home-storage/config.toml；敏感信息（AccessKey、CDN Key）由 env_file 注入。
 # 默认只把容器 8080 映射到宿主机 127.0.0.1:8080，供宿主机自行选择的反向代理访问；
 # 不要在安全组放行 8080。需要其他暴露方式时自行修改 ports。
 #
@@ -12,6 +14,7 @@ services:
       - deploy/home-storage.env
     volumes:
       - ${HS_HOST_DATA_DIR:-./data}:/var/lib/home-storage
+      - ./deploy/home-storage.toml:/etc/home-storage/config.toml:ro
     ports:
       - '127.0.0.1:8080:8080'
     healthcheck:

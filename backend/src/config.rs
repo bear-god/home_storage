@@ -1,9 +1,176 @@
 //! 运行期配置。
 //!
-//! 全部来自环境变量（#13 的清单）。**启动时缺失即报错**——跑到一半才 500
-//! 是最难查的一类故障。
+//! 非敏感配置来自 TOML 配置文件（默认 [`DEFAULT_CONFIG_PATH`]，可用 `--config` 指定）；
+//! 密钥只从环境变量读取：
+//! - `HS_OSS_ACCESS_KEY_ID`
+//! - `HS_OSS_ACCESS_KEY_SECRET`
+//! - `HS_CDN_AUTH_KEY`
+//!
+//! 启动或 `config check` 时一次性校验并报告所有问题，避免跑到一半才失败。
 
 use std::fmt;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+/// 默认配置文件位置（宿主机与容器内的统一约定）。
+pub const DEFAULT_CONFIG_PATH: &str = "/etc/home-storage/config.toml";
+pub const DEFAULT_BIND: &str = "0.0.0.0:8080";
+pub const DEFAULT_DATA_DIR: &str = "data";
+pub const DEFAULT_LOG_LEVEL: &str = "info";
+pub const DEFAULT_MEDIA_HOST: &str = "media-home-storage.beargod.cool";
+pub const DEFAULT_WEB_ORIGIN: &str = "https://hs.beargod.cool";
+pub const DEFAULT_STS_ENDPOINT: &str = "https://sts.aliyuncs.com";
+pub const DEFAULT_STS_SESSION_NAME: &str = "home-storage";
+
+/// 只能通过环境变量提供的敏感信息。
+pub const SECRET_ENV_NAMES: [&str; 3] = [
+    "HS_OSS_ACCESS_KEY_ID",
+    "HS_OSS_ACCESS_KEY_SECRET",
+    "HS_CDN_AUTH_KEY",
+];
+
+/// 配置文件里的 `[server]` 段（未写出的字段使用默认值）。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ServerFileConfig {
+    /// 监听地址，例如 `0.0.0.0:8080`。
+    pub bind: String,
+    /// SQLite 与临时快照目录。
+    pub data_dir: String,
+    /// tracing 日志过滤表达式，例如 `info`、`debug`。
+    pub log_level: String,
+}
+
+impl Default for ServerFileConfig {
+    fn default() -> Self {
+        Self {
+            bind: DEFAULT_BIND.to_owned(),
+            data_dir: DEFAULT_DATA_DIR.to_owned(),
+            log_level: DEFAULT_LOG_LEVEL.to_owned(),
+        }
+    }
+}
+
+/// 配置文件里的 `[oss]` 段。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct OssFileConfig {
+    pub bucket: String,
+    /// 给浏览器直传用的桶域名，形如 `https://<bucket>.oss-<region>.aliyuncs.com`。
+    pub endpoint: String,
+    /// 标准地域 ID，例如 `cn-chengdu`。
+    pub region: String,
+    /// 服务端调用 OSS REST API 的区域级 endpoint；不写时由 `region` 推导。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_endpoint: Option<String>,
+}
+
+/// 配置文件里的 `[media]` 段。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct MediaFileConfig {
+    /// 拼媒体签名 URL 的域名。
+    pub host: String,
+}
+
+impl Default for MediaFileConfig {
+    fn default() -> Self {
+        Self {
+            host: DEFAULT_MEDIA_HOST.to_owned(),
+        }
+    }
+}
+
+/// 配置文件里的 `[http]` 段。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct HttpFileConfig {
+    /// 前端站点 Origin（精确值，不带结尾斜杠），用于 API 的 CORS 白名单。
+    pub web_origin: String,
+}
+
+impl Default for HttpFileConfig {
+    fn default() -> Self {
+        Self {
+            web_origin: DEFAULT_WEB_ORIGIN.to_owned(),
+        }
+    }
+}
+
+/// 配置文件里的 `[sts]` 段（可选；整段不存在时禁用分片上传）。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct StsFileConfig {
+    pub role_arn: String,
+    #[serde(default = "default_sts_endpoint")]
+    pub endpoint: String,
+    #[serde(default = "default_sts_session_name")]
+    pub session_name: String,
+}
+
+fn default_sts_endpoint() -> String {
+    DEFAULT_STS_ENDPOINT.to_owned()
+}
+
+fn default_sts_session_name() -> String {
+    DEFAULT_STS_SESSION_NAME.to_owned()
+}
+
+/// TOML 配置文件结构。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileConfig {
+    #[serde(default)]
+    pub server: ServerFileConfig,
+    pub oss: OssFileConfig,
+    #[serde(default)]
+    pub media: MediaFileConfig,
+    #[serde(default)]
+    pub http: HttpFileConfig,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sts: Option<StsFileConfig>,
+}
+
+/// 默认配置文件的文本内容（`config init` 生成它）。
+pub fn default_config_toml() -> &'static str {
+    r#"# home_storage 服务端配置文件。
+#
+# 敏感信息只通过环境变量提供，不写进本文件：
+#   HS_OSS_ACCESS_KEY_ID
+#   HS_OSS_ACCESS_KEY_SECRET
+#   HS_CDN_AUTH_KEY
+#
+# 校验本文件与必需的环境变量：
+#   home_storage --config /etc/home-storage/config.toml config check
+# 重新生成默认配置（覆盖已有文件）：
+#   home_storage --config /etc/home-storage/config.toml config init --force
+
+[server]
+bind = "0.0.0.0:8080"
+data_dir = "data"
+log_level = "info"
+
+[oss]
+bucket = "media-home-storage"
+endpoint = "https://media-home-storage.oss-cn-chengdu.aliyuncs.com"
+api_endpoint = "https://oss-cn-chengdu.aliyuncs.com"
+region = "cn-chengdu"
+
+[media]
+host = "media-home-storage.beargod.cool"
+
+[http]
+web_origin = "https://hs.beargod.cool"
+
+# STS 可选：需要 >100 MiB 分片上传时取消下面整段注释并填入角色 ARN。
+# [sts]
+# role_arn = "acs:ram::<账号ID>:role/home-storage-uploader"
+# endpoint = "https://sts.aliyuncs.com"
+# session_name = "home-storage"
+"#
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OssSettings {
@@ -46,8 +213,38 @@ fn redact(value: &str) -> String {
     format!("{visible}****")
 }
 
+/// 可以来自配置文件、也可被命令行覆盖的运行参数。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerSettings {
+    pub bind: SocketAddr,
+    pub data_dir: PathBuf,
+    pub log_level: String,
+}
+
+impl Default for ServerSettings {
+    fn default() -> Self {
+        Self {
+            bind: DEFAULT_BIND.parse().expect("默认监听地址必须合法"),
+            data_dir: PathBuf::from(DEFAULT_DATA_DIR),
+            log_level: DEFAULT_LOG_LEVEL.to_owned(),
+        }
+    }
+}
+
+/// 不含密钥的配置（来自配置文件 + 命令行覆盖）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BaseConfig {
+    pub server: ServerSettings,
+    pub oss: OssSettings,
+    pub media_host: String,
+    pub web_origin: String,
+    pub sts: Option<StsSettings>,
+}
+
+/// 完整运行配置。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppConfig {
+    pub server: ServerSettings,
     pub oss: OssSettings,
     pub secrets: Secrets,
     /// 媒体域名，用于拼 CDN 签名 URL。
@@ -58,87 +255,267 @@ pub struct AppConfig {
     pub sts: Option<StsSettings>,
 }
 
+/// 命令行对易变运行参数的覆盖。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Overrides {
+    pub bind: Option<SocketAddr>,
+    pub data_dir: Option<PathBuf>,
+    pub log_level: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigError {
-    pub missing: Vec<String>,
+    pub problems: Vec<String>,
+}
+
+impl ConfigError {
+    pub fn new(problem: impl Into<String>) -> Self {
+        Self {
+            problems: vec![problem.into()],
+        }
+    }
 }
 
 impl fmt::Display for ConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "缺少必需的环境变量：{}", self.missing.join(", "))
+        if self.problems.len() == 1 {
+            return write!(f, "{}", self.problems[0]);
+        }
+        write!(f, "发现 {} 个配置问题：", self.problems.len())?;
+        for problem in &self.problems {
+            write!(f, "\n- {problem}")?;
+        }
+        Ok(())
     }
 }
 
 impl std::error::Error for ConfigError {}
 
-const REQUIRED: [&str; 6] = [
-    "HS_OSS_BUCKET",
-    "HS_OSS_ENDPOINT",
-    "HS_OSS_REGION",
-    "HS_OSS_ACCESS_KEY_ID",
-    "HS_OSS_ACCESS_KEY_SECRET",
-    "HS_CDN_AUTH_KEY",
-];
-
-/// 必需变量的名字，供启动日志与 runbook 引用。
-pub fn required_variables() -> &'static [&'static str] {
-    &REQUIRED
+/// 配置文件路径：显式指定优先，否则用默认位置。
+pub fn resolve_config_path(explicit: Option<&Path>) -> PathBuf {
+    explicit.map_or_else(|| PathBuf::from(DEFAULT_CONFIG_PATH), Path::to_path_buf)
 }
 
-/// 从环境变量读配置；缺失项一次性全部报出来，而不是一个个试。
-pub fn from_env() -> Result<AppConfig, ConfigError> {
+/// 读取并校验配置文件（不含密钥），再应用命令行覆盖。
+pub fn load_base_config(path: &Path, overrides: &Overrides) -> Result<BaseConfig, ConfigError> {
+    let text = std::fs::read_to_string(path).map_err(|error| {
+        ConfigError::new(format!("读取配置文件失败（{}）：{error}", path.display()))
+    })?;
+    let file: FileConfig = toml::from_str(&text).map_err(|error| {
+        ConfigError::new(format!("解析配置文件失败（{}）：{error}", path.display()))
+    })?;
+    resolve_file_config(file, overrides)
+}
+
+/// 读取完整配置：配置文件 + 命令行覆盖 + 环境变量里的密钥。
+///
+/// 配置文件问题与环境变量问题会一起报告。
+pub fn load_app_config(path: &Path, overrides: &Overrides) -> Result<AppConfig, ConfigError> {
+    let base = load_base_config(path, overrides);
+    let secrets = secrets_from_env();
+
+    let mut problems = Vec::new();
+    let base = match base {
+        Ok(config) => Some(config),
+        Err(error) => {
+            problems.extend(error.problems);
+            None
+        }
+    };
+    let secrets = match secrets {
+        Ok(secrets) => Some(secrets),
+        Err(error) => {
+            problems.extend(error.problems);
+            None
+        }
+    };
+
+    if !problems.is_empty() {
+        return Err(ConfigError { problems });
+    }
+
+    let BaseConfig {
+        server,
+        oss,
+        media_host,
+        web_origin,
+        sts,
+    } = base.expect("已确认没有错误");
+    Ok(AppConfig {
+        server,
+        oss,
+        secrets: secrets.expect("已确认没有错误"),
+        media_host,
+        web_origin,
+        sts,
+    })
+}
+
+/// 从环境变量读取敏感信息。缺失项一次性全部报出来。
+pub fn secrets_from_env() -> Result<Secrets, ConfigError> {
+    secrets_from(|name| std::env::var(name).ok())
+}
+
+fn secrets_from(lookup: impl Fn(&str) -> Option<String>) -> Result<Secrets, ConfigError> {
     let mut missing = Vec::new();
-    let mut read = |name: &str| match std::env::var(name) {
-        Ok(value) if !value.trim().is_empty() => Some(value),
+    let mut read = |name: &str| match lookup(name) {
+        Some(value) if !value.trim().is_empty() => Some(value),
         _ => {
             missing.push(name.to_owned());
             None
         }
     };
 
-    let bucket = read("HS_OSS_BUCKET");
-    let endpoint = read("HS_OSS_ENDPOINT");
-    let region = read("HS_OSS_REGION");
     let access_key_id = read("HS_OSS_ACCESS_KEY_ID");
     let access_key_secret = read("HS_OSS_ACCESS_KEY_SECRET");
     let cdn_auth_key = read("HS_CDN_AUTH_KEY");
-    let media_host =
-        std::env::var("HS_MEDIA_HOST").unwrap_or_else(|_| "media-home-storage.beargod.cool".into());
-    let web_origin = std::env::var("HS_WEB_ORIGIN")
-        .unwrap_or_else(|_| "https://hs.beargod.cool".into())
-        .trim_end_matches('/')
-        .to_owned();
 
     if !missing.is_empty() {
-        return Err(ConfigError { missing });
+        return Err(ConfigError::new(format!(
+            "缺少必需的环境变量：{}",
+            missing.join(", ")
+        )));
     }
 
-    let region = region.expect("已确认存在");
-    let api_endpoint = std::env::var("HS_OSS_API_ENDPOINT")
-        .unwrap_or_else(|_| format!("https://oss-{region}.aliyuncs.com"));
+    Ok(Secrets {
+        access_key_id: access_key_id.expect("已确认存在"),
+        access_key_secret: access_key_secret.expect("已确认存在"),
+        cdn_auth_key: cdn_auth_key.expect("已确认存在"),
+    })
+}
 
-    // STS 是可选的：没有它，分片上传不可用，但其余功能照常。
-    let sts = std::env::var("HS_STS_ROLE_ARN")
-        .ok()
-        .map(|role_arn| StsSettings {
-            endpoint: std::env::var("HS_STS_ENDPOINT")
-                .unwrap_or_else(|_| "https://sts.aliyuncs.com".to_owned()),
+fn resolve_file_config(file: FileConfig, overrides: &Overrides) -> Result<BaseConfig, ConfigError> {
+    let mut problems = Vec::new();
+
+    let bind_value = file.server.bind.trim();
+    let bind = if let Some(bind) = overrides.bind {
+        Some(bind)
+    } else {
+        match bind_value.parse::<SocketAddr>() {
+            Ok(addr) => Some(addr),
+            Err(_) => {
+                problems.push(format!(
+                    "server.bind 不是合法的监听地址（例 0.0.0.0:8080）：{bind_value}"
+                ));
+                None
+            }
+        }
+    };
+
+    let data_dir = if let Some(path) = &overrides.data_dir {
+        if path.as_os_str().is_empty() {
+            problems.push("server.data_dir（命令行覆盖）不能为空".to_owned());
+            None
+        } else {
+            Some(path.clone())
+        }
+    } else {
+        let value = file.server.data_dir.trim();
+        if value.is_empty() {
+            problems.push("server.data_dir 不能为空".to_owned());
+            None
+        } else {
+            Some(PathBuf::from(value))
+        }
+    };
+
+    let log_level = overrides
+        .log_level
+        .clone()
+        .unwrap_or_else(|| file.server.log_level.clone());
+    let log_level = log_level.trim().to_owned();
+    validate_log_level(&log_level, &mut problems);
+
+    let bucket = file.oss.bucket.trim().to_owned();
+    if bucket.is_empty() {
+        problems.push("oss.bucket 不能为空".to_owned());
+    } else if bucket.chars().any(char::is_whitespace) {
+        problems.push(format!("oss.bucket 不能包含空白字符：{bucket}"));
+    }
+
+    let endpoint = file.oss.endpoint.trim().to_owned();
+    validate_http_url("oss.endpoint", &endpoint, &mut problems);
+
+    let region = file.oss.region.trim().to_owned();
+    if region.is_empty() {
+        problems.push("oss.region 不能为空".to_owned());
+    } else if region.chars().any(char::is_whitespace) {
+        problems.push(format!("oss.region 不能包含空白字符：{region}"));
+    }
+
+    let api_endpoint = match file.oss.api_endpoint.as_deref() {
+        Some(raw) => {
+            let value = raw.trim().to_owned();
+            validate_http_url("oss.api_endpoint", &value, &mut problems);
+            value
+        }
+        None => {
+            if region.is_empty() {
+                String::new()
+            } else {
+                format!("https://oss-{region}.aliyuncs.com")
+            }
+        }
+    };
+
+    let media_host = file.media.host.trim().to_owned();
+    if media_host.is_empty() {
+        problems.push("media.host 不能为空".to_owned());
+    } else if media_host.contains("://")
+        || media_host.contains('/')
+        || media_host.chars().any(char::is_whitespace)
+    {
+        problems.push(format!(
+            "media.host 只写主机名（不要带协议、路径或空白）：{media_host}"
+        ));
+    }
+
+    let web_origin = file.http.web_origin.trim().trim_end_matches('/').to_owned();
+    validate_http_url("http.web_origin", &web_origin, &mut problems);
+    if let Some((_, rest)) = web_origin.split_once("://") {
+        if rest.contains('/') {
+            problems.push(format!(
+                "http.web_origin 不能包含路径（只写 scheme://host[:port]）：{web_origin}"
+            ));
+        }
+    }
+    if axum::http::HeaderValue::from_str(&web_origin).is_err() {
+        problems.push(format!("http.web_origin 不是合法的 Origin：{web_origin}"));
+    }
+
+    let sts = file.sts.map(|sts| {
+        let role_arn = sts.role_arn.trim().to_owned();
+        if role_arn.is_empty() {
+            problems.push("sts.role_arn 不能为空；不需要分片上传时删除整个 [sts] 段".to_owned());
+        }
+        let endpoint = sts.endpoint.trim().to_owned();
+        validate_http_url("sts.endpoint", &endpoint, &mut problems);
+        let session_name = sts.session_name.trim().to_owned();
+        if session_name.is_empty() {
+            problems.push("sts.session_name 不能为空".to_owned());
+        }
+        StsSettings {
+            endpoint,
             role_arn,
-            session_name: std::env::var("HS_STS_SESSION_NAME")
-                .unwrap_or_else(|_| "home-storage".to_owned()),
-        });
+            session_name,
+        }
+    });
 
-    Ok(AppConfig {
+    if !problems.is_empty() {
+        return Err(ConfigError { problems });
+    }
+
+    Ok(BaseConfig {
+        server: ServerSettings {
+            bind: bind.expect("已确认存在"),
+            data_dir: data_dir.expect("已确认存在"),
+            log_level,
+        },
         oss: OssSettings {
-            bucket: bucket.expect("已确认存在"),
-            endpoint: endpoint.expect("已确认存在"),
+            bucket,
+            endpoint,
             api_endpoint,
             region,
-        },
-        secrets: Secrets {
-            access_key_id: access_key_id.expect("已确认存在"),
-            access_key_secret: access_key_secret.expect("已确认存在"),
-            cdn_auth_key: cdn_auth_key.expect("已确认存在"),
         },
         media_host,
         web_origin,
@@ -146,9 +523,44 @@ pub fn from_env() -> Result<AppConfig, ConfigError> {
     })
 }
 
+fn validate_log_level(value: &str, problems: &mut Vec<String>) {
+    if value.is_empty() {
+        problems.push("server.log_level 不能为空".to_owned());
+        return;
+    }
+    if let Err(error) = tracing_subscriber::EnvFilter::try_new(value) {
+        problems.push(format!(
+            "server.log_level 不是合法的日志过滤表达式：{error}"
+        ));
+    }
+}
+
+fn validate_http_url(field: &str, value: &str, problems: &mut Vec<String>) {
+    if value.is_empty() {
+        problems.push(format!("{field} 不能为空"));
+        return;
+    }
+    if value.chars().any(char::is_whitespace) {
+        problems.push(format!("{field} 不能包含空白字符：{value}"));
+        return;
+    }
+    let Some((scheme, rest)) = value.split_once("://") else {
+        problems.push(format!("{field} 必须以 http:// 或 https:// 开头：{value}"));
+        return;
+    };
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        problems.push(format!("{field} 必须以 http:// 或 https:// 开头：{value}"));
+        return;
+    }
+    if rest.trim_matches('/').is_empty() {
+        problems.push(format!("{field} 缺少主机名：{value}"));
+    }
+}
+
 /// 测试与离线开发用的配置。**不能用于连真环境**。
 pub fn for_tests() -> AppConfig {
     AppConfig {
+        server: ServerSettings::default(),
         oss: OssSettings {
             bucket: "media-home-storage".to_owned(),
             endpoint: "https://media-home-storage.oss-cn-chengdu.aliyuncs.com".to_owned(),
@@ -170,6 +582,17 @@ pub fn for_tests() -> AppConfig {
 mod tests {
     use super::*;
 
+    fn temp_config_path(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("hs-config-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("创建临时目录");
+        dir.join("config.toml")
+    }
+
+    fn parse_file(text: &str) -> FileConfig {
+        toml::from_str(text).expect("TOML 应能解析")
+    }
+
     #[test]
     fn debug_redacts_secrets() {
         let config = for_tests();
@@ -180,13 +603,200 @@ mod tests {
     }
 
     #[test]
-    fn missing_variables_are_listed_together() {
-        // 环境变量在测试进程里是共享的，这里只验证结构，不去改真实环境。
-        let error = ConfigError {
-            missing: vec!["HS_OSS_BUCKET".into(), "HS_CDN_AUTH_KEY".into()],
+    fn default_template_parses_and_matches_defaults() {
+        let file = parse_file(default_config_toml());
+        let base = resolve_file_config(file, &Overrides::default()).expect("默认配置应合法");
+
+        assert_eq!(base.server, ServerSettings::default());
+        assert_eq!(base.oss.bucket, "media-home-storage");
+        assert_eq!(
+            base.oss.endpoint,
+            "https://media-home-storage.oss-cn-chengdu.aliyuncs.com"
+        );
+        assert_eq!(base.oss.api_endpoint, "https://oss-cn-chengdu.aliyuncs.com");
+        assert_eq!(base.oss.region, "cn-chengdu");
+        assert_eq!(base.media_host, DEFAULT_MEDIA_HOST);
+        assert_eq!(base.web_origin, DEFAULT_WEB_ORIGIN);
+        assert!(base.sts.is_none());
+    }
+
+    #[test]
+    fn overrides_replace_file_values() {
+        let file = parse_file(default_config_toml());
+        let overrides = Overrides {
+            bind: Some("127.0.0.1:18080".parse().unwrap()),
+            data_dir: Some(PathBuf::from("/tmp/home-storage")),
+            log_level: Some("debug".to_owned()),
         };
-        let message = error.to_string();
-        assert!(message.contains("HS_OSS_BUCKET"));
-        assert!(message.contains("HS_CDN_AUTH_KEY"));
+        let base = resolve_file_config(file, &overrides).expect("覆盖后的配置应合法");
+
+        assert_eq!(base.server.bind, "127.0.0.1:18080".parse().unwrap());
+        assert_eq!(base.server.data_dir, PathBuf::from("/tmp/home-storage"));
+        assert_eq!(base.server.log_level, "debug");
+    }
+
+    #[test]
+    fn api_endpoint_is_derived_from_region_when_missing() {
+        let file: FileConfig = toml::from_str(
+            r#"
+[oss]
+bucket = "b"
+endpoint = "https://b.oss-cn-chengdu.aliyuncs.com"
+region = "cn-chengdu"
+"#,
+        )
+        .unwrap();
+        let base = resolve_file_config(file, &Overrides::default()).unwrap();
+        assert_eq!(base.oss.api_endpoint, "https://oss-cn-chengdu.aliyuncs.com");
+    }
+
+    #[test]
+    fn web_origin_trailing_slash_is_trimmed() {
+        let mut file = parse_file(default_config_toml());
+        file.http.web_origin = "https://hs.beargod.cool/".to_owned();
+        let base = resolve_file_config(file, &Overrides::default()).unwrap();
+        assert_eq!(base.web_origin, "https://hs.beargod.cool");
+    }
+
+    #[test]
+    fn sts_section_is_optional_but_validated_when_present() {
+        let mut file = parse_file(default_config_toml());
+        file.sts = Some(StsFileConfig {
+            role_arn: "acs:ram::123:role/home-storage-uploader".to_owned(),
+            endpoint: DEFAULT_STS_ENDPOINT.to_owned(),
+            session_name: DEFAULT_STS_SESSION_NAME.to_owned(),
+        });
+        let base = resolve_file_config(file.clone(), &Overrides::default()).unwrap();
+        let sts = base.sts.expect("应解析出 STS 配置");
+        assert_eq!(sts.role_arn, "acs:ram::123:role/home-storage-uploader");
+        assert_eq!(sts.endpoint, DEFAULT_STS_ENDPOINT);
+        assert_eq!(sts.session_name, DEFAULT_STS_SESSION_NAME);
+
+        file.sts = Some(StsFileConfig {
+            role_arn: "  ".to_owned(),
+            endpoint: DEFAULT_STS_ENDPOINT.to_owned(),
+            session_name: DEFAULT_STS_SESSION_NAME.to_owned(),
+        });
+        let error = resolve_file_config(file, &Overrides::default()).unwrap_err();
+        assert!(error.to_string().contains("sts.role_arn"), "{error}");
+    }
+
+    #[test]
+    fn reports_all_invalid_values_together() {
+        let file = parse_file(
+            r#"
+[server]
+bind = "not-an-addr"
+data_dir = "  "
+log_level = "server=verbose"
+
+[oss]
+bucket = ""
+endpoint = "ftp://example"
+region = "  "
+
+[media]
+host = "https://media.example/path"
+
+[http]
+web_origin = "hs.beargod.cool"
+
+[sts]
+role_arn = ""
+endpoint = ""
+session_name = ""
+"#,
+        );
+
+        let error = resolve_file_config(file, &Overrides::default()).unwrap_err();
+        let rendered = error.to_string();
+        for field in [
+            "server.bind",
+            "server.data_dir",
+            "server.log_level",
+            "oss.bucket",
+            "oss.endpoint",
+            "oss.region",
+            "media.host",
+            "http.web_origin",
+            "sts.role_arn",
+            "sts.endpoint",
+            "sts.session_name",
+        ] {
+            assert!(rendered.contains(field), "缺少 {field}：{rendered}");
+        }
+    }
+
+    #[test]
+    fn unknown_fields_are_rejected() {
+        let error = toml::from_str::<FileConfig>(
+            r#"
+[server]
+bind = "0.0.0.0:8080"
+unknown_field = "x"
+
+[oss]
+bucket = "b"
+endpoint = "https://b.oss-cn-chengdu.aliyuncs.com"
+region = "cn-chengdu"
+"#,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("unknown_field"), "{error}");
+    }
+
+    #[test]
+    fn missing_file_is_reported() {
+        let path = std::env::temp_dir().join(format!(
+            "hs-config-does-not-exist-{}.toml",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let error = load_base_config(&path, &Overrides::default()).unwrap_err();
+        assert!(error.to_string().contains("读取配置文件失败"), "{error}");
+    }
+
+    #[test]
+    fn load_base_config_reads_a_file() {
+        let path = temp_config_path("load");
+        std::fs::write(&path, default_config_toml()).unwrap();
+
+        let base = load_base_config(&path, &Overrides::default()).unwrap();
+        assert_eq!(base.oss.bucket, "media-home-storage");
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn secrets_missing_lists_all_names() {
+        let error = secrets_from(|_| None).unwrap_err();
+        let rendered = error.to_string();
+        assert!(rendered.contains("缺少必需的环境变量"), "{rendered}");
+        for name in SECRET_ENV_NAMES {
+            assert!(rendered.contains(name), "缺少 {name}：{rendered}");
+        }
+    }
+
+    #[test]
+    fn secrets_blank_counts_as_missing() {
+        let error = secrets_from(|_| Some("   ".to_owned())).unwrap_err();
+        let rendered = error.to_string();
+        for name in SECRET_ENV_NAMES {
+            assert!(rendered.contains(name), "缺少 {name}：{rendered}");
+        }
+    }
+
+    #[test]
+    fn secrets_are_read_from_lookup() {
+        let secrets = secrets_from(|name| match name {
+            "HS_OSS_ACCESS_KEY_ID" => Some("LTAIEXAMPLE".to_owned()),
+            "HS_OSS_ACCESS_KEY_SECRET" => Some("secret".to_owned()),
+            "HS_CDN_AUTH_KEY" => Some("cdn-key".to_owned()),
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(secrets.access_key_id, "LTAIEXAMPLE");
+        assert_eq!(secrets.access_key_secret, "secret");
+        assert_eq!(secrets.cdn_auth_key, "cdn-key");
     }
 }

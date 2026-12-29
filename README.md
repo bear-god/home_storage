@@ -49,25 +49,31 @@
 需要 Rust stable（版本由 `rust-toolchain.toml` 固定）与 Node 22+。
 
 ```bash
-# 1. 起后端（这 6 个变量必填，缺了会明确报错退出）
-export HS_OSS_BUCKET=dev-bucket
-export HS_OSS_ENDPOINT=https://dev-bucket.oss-cn-chengdu.aliyuncs.com
-export HS_OSS_REGION=cn-chengdu
+# 1. 生成默认配置文件（默认位置 /etc/home-storage/config.toml，可用 --config 指定）
+cargo run -- config init --config ./home-storage.toml
+
+# 2. 密钥只通过环境变量提供（哨兵值即可让进程起来）
 export HS_OSS_ACCESS_KEY_ID=LTAIEXAMPLE
 export HS_OSS_ACCESS_KEY_SECRET=example
 export HS_CDN_AUTH_KEY=example
-cargo run
 
-# 2. 建第一个管理员（密码从 stdin 读）
-cargo run -- admin create --username me --password-stdin
+# 3. 校验配置文件（类似 nginx -t）
+cargo run -- --config ./home-storage.toml config check
 
-# 3. 起前端（另开一个终端）
+# 4. 起后端
+cargo run -- --config ./home-storage.toml
+
+# 5. 建第一个管理员（密码从 stdin 读）
+cargo run -- --config ./home-storage.toml admin create --username me --password-stdin
+
+# 6. 起前端（另开一个终端）
 cd web
 npm ci
 npm run dev
 ```
 
-本地开发不需要真凭据就能**启动**：上面填哨兵值即可。真正的上传会失败在 OSS 侧——要打通上传，得配一个真桶。
+本地开发不需要真凭据就能**启动**：配置文件用默认值、环境变量填哨兵值即可。真正的上传会失败在 OSS 侧——要打通上传，得配一个真桶。
+易变的运行参数可用命令行覆盖，例如 `--bind 127.0.0.1:9090`、`--data-dir ./data`、`--log-level debug`。
 
 更多细节见 [本地开发](docs/dev/local-setup.md)。
 
@@ -81,10 +87,10 @@ cd web && npm test  # 前端
 连真桶的用例是 `#[ignore]` 的，需要显式开启：
 
 ```bash
-HS_TEST_OSS=1 cargo test -- --ignored
+HS_TEST_OSS=1 HS_TEST_CONFIG=./home-storage.toml cargo test -- --ignored
 ```
 
-它只做无害操作（HEAD/DELETE 一个不存在的 key、列一个前缀），不会动桶里的数据。
+需要上面配置好的配置文件与真实 OSS 密钥环境变量；它只做无害操作（HEAD/DELETE 一个不存在的 key、列一个前缀），不会动桶里的数据。
 
 ## 部署
 

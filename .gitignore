@@ -48,3 +48,4 @@ captures/
 
 # ---------- 部署产物（含密钥）----------
 deploy/home-storage.env
+deploy/home-storage.toml

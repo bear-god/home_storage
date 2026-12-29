@@ -1,9 +1,10 @@
-//! 进程入口：子命令、配置、数据库、日志、起服务。
+//! 进程入口：命令行解析、配置、日志、数据库、起服务。
 //!
 //! 业务逻辑都在 [`home_storage_backend`] 库里，这样集成测试可以直接复用 `app(state)`。
 
 use std::sync::Arc;
 
+use clap::Parser;
 use home_storage_backend::config;
 use home_storage_backend::objects::oss::OssStore;
 use home_storage_backend::objects::unavailable::UnavailableStore;
@@ -12,36 +13,38 @@ use home_storage_backend::sts::{AliyunStsProvider, StsProvider, UnavailableStsPr
 use home_storage_backend::{api::AppState, app, cli};
 use tracing_subscriber::EnvFilter;
 
-/// 默认监听地址。部署时由 `HS_BIND` 覆盖（#13 的环境变量清单）。
-const DEFAULT_BIND: &str = "0.0.0.0:8080";
-
 #[tokio::main]
 async fn main() {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
-        )
-        .init();
-
-    // 子命令先于一切：`admin create` 不该需要监听端口，也不该要求 OSS 配置。
-    let args: Vec<String> = std::env::args().collect();
-    if let Some(code) = cli::maybe_run(&args).await {
+    let cli = cli::Cli::parse();
+    let code = match cli.command.as_ref() {
+        Some(command) => cli::run_command(&cli, command).await,
+        None => run_server(&cli).await,
+    };
+    if code != 0 {
         std::process::exit(code);
     }
+}
 
-    let config = match config::from_env() {
+async fn run_server(cli: &cli::Cli) -> i32 {
+    let config_path = cli.config_path();
+    let config = match config::load_app_config(&config_path, &cli.overrides()) {
         Ok(config) => config,
         Err(error) => {
-            tracing::error!("{error}");
-            std::process::exit(1);
+            eprintln!("{error}");
+            return 1;
         }
     };
 
-    let pool = match cli::open_database().await {
+    tracing_subscriber::fmt()
+        .with_env_filter(EnvFilter::new(config.server.log_level.clone()))
+        .init();
+    tracing::info!(config = %config_path.display(), "已加载配置");
+
+    let pool = match cli::open_database(&config.server.data_dir).await {
         Ok(pool) => pool,
         Err(error) => {
             tracing::error!("打开数据库失败：{error}");
-            std::process::exit(1);
+            return 1;
         }
     };
 
@@ -76,26 +79,28 @@ async fn main() {
             }
         },
         None => {
-            tracing::warn!("未配置 HS_STS_ROLE_ARN：超过 100 MiB 的分片上传不可用");
+            tracing::warn!("未配置 sts.role_arn：超过 100 MiB 的分片上传不可用");
             Arc::new(UnavailableStsProvider)
         }
     };
 
     let state = AppState::new(pool, store, sts, Arc::new(config));
+    let addr = state.config.server.bind;
 
-    let bind = std::env::var("HS_BIND").unwrap_or_else(|_| DEFAULT_BIND.to_string());
-
-    // 必须显式标注类型：`unwrap_or_else` 的闭包返回 `!`，否则这里会被推断成 `!`。
-    let addr: std::net::SocketAddr = bind
-        .parse()
-        .unwrap_or_else(|_| panic!("HS_BIND 不是合法的监听地址: {bind}"));
-
-    let listener = tokio::net::TcpListener::bind(addr)
-        .await
-        .unwrap_or_else(|e| panic!("绑定 {addr} 失败: {e}"));
+    let listener = match tokio::net::TcpListener::bind(addr).await {
+        Ok(listener) => listener,
+        Err(error) => {
+            tracing::error!("绑定 {addr} 失败: {error}");
+            return 1;
+        }
+    };
 
     tracing::info!(%addr, "home_storage 开始监听");
-    axum::serve(listener, app(state))
-        .await
-        .expect("HTTP 服务异常退出");
+    match axum::serve(listener, app(state)).await {
+        Ok(()) => 0,
+        Err(error) => {
+            tracing::error!("HTTP 服务异常退出：{error}");
+            1
+        }
+    }
 }
