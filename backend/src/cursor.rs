@@ -9,6 +9,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use std::fmt;
 
+/// 时间线分页游标：排序时间戳加上行 id，编码后交给前端原样带回。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cursor {
     /// 排序时间戳，毫秒 epoch。
@@ -17,12 +18,18 @@ pub struct Cursor {
     pub id: String,
 }
 
+/// [`Cursor::decode`] 拒绝输入的原因。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CursorError {
+    /// 输入不是合法的无填充 base64url。
     InvalidBase64,
+    /// base64 解出的字节不是 UTF-8。
     NotUtf8,
+    /// 解码后的文本缺少分隔时间戳与 id 的 `:`。
     Malformed,
+    /// `:` 前的时间戳无法解析为 `i64`。
     InvalidTimestamp,
+    /// id 为空、超过 64 字节或含 `[A-Za-z0-9_-]` 之外的字符。
     InvalidId,
 }
 
@@ -51,6 +58,7 @@ fn valid_id(id: &str) -> bool {
 }
 
 impl Cursor {
+    /// 由排序时间戳与行 id 构造游标；不校验 `id`，非法值会在 [`Cursor::decode`] 被拒绝。
     pub fn new(sort_ts: i64, id: impl Into<String>) -> Self {
         Self {
             sort_ts,
@@ -58,10 +66,17 @@ impl Cursor {
         }
     }
 
+    /// 编码成无填充的 base64url，可安全放进查询串；与 [`Cursor::decode`] 互逆。
     pub fn encode(&self) -> String {
         URL_SAFE_NO_PAD.encode(format!("{}:{}", self.sort_ts, self.id))
     }
 
+    /// 解码客户端带回的游标；任何格式错误都映射为 [`CursorError`]，不会 panic。
+    ///
+    /// # Errors
+    ///
+    /// 输入不是合法 base64url、内容不是 UTF-8、缺少 `:`、时间戳无法解析为 `i64`，
+    /// 或 id 为空 / 超过 64 字节 / 含 `[A-Za-z0-9_-]` 之外字符时，返回对应的 [`CursorError`]。
     pub fn decode(raw: &str) -> Result<Self, CursorError> {
         let bytes = URL_SAFE_NO_PAD
             .decode(raw)

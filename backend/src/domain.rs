@@ -21,11 +21,12 @@ pub enum Status {
     Active,
     /// 超时未完成。行保留作审计。
     Expired,
-    /// 主动放弃。
+    /// 主动放弃：客户端取消，或服务端判定对象不会到达。
     Aborted,
 }
 
 impl Status {
+    /// 与数据库 `files.status` 取值一一对应的稳定字符串（全小写）。
     pub const fn as_str(self) -> &'static str {
         match self {
             Status::Pending => "pending",
@@ -68,6 +69,7 @@ pub enum Event {
 }
 
 impl Event {
+    /// `Display` 输出里使用的稳定字符串（全小写）。
     pub const fn as_str(self) -> &'static str {
         match self {
             Event::ObjectConfirmed => "object_confirmed",
@@ -87,12 +89,23 @@ pub enum Actor {
     Server,
 }
 
+/// 拒绝一次跃迁的原因。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransitionError {
     /// 这个事件在源状态下没有定义。
-    NotAllowed { from: Status, event: Event },
+    NotAllowed {
+        /// 跃迁发生前的状态。
+        from: Status,
+        /// 被拒绝的事件。
+        event: Event,
+    },
     /// 事件本身合法，但不该由这个角色触发。
-    ActorNotPermitted { event: Event, actor: Actor },
+    ActorNotPermitted {
+        /// 被拒绝的事件。
+        event: Event,
+        /// 触发者。
+        actor: Actor,
+    },
 }
 
 impl fmt::Display for TransitionError {
@@ -124,6 +137,11 @@ fn permitted_actors(event: Event) -> &'static [Actor] {
 }
 
 /// 计算跃迁。不碰 IO，纯函数，便于穷举测试。
+///
+/// # Errors
+///
+/// 角色无权触发该事件时返回 [`TransitionError::ActorNotPermitted`]；
+/// 事件在该状态下没有定义时返回 [`TransitionError::NotAllowed`]。
 pub fn transition(from: Status, event: Event, actor: Actor) -> Result<Status, TransitionError> {
     if !permitted_actors(event).contains(&actor) {
         return Err(TransitionError::ActorNotPermitted { event, actor });

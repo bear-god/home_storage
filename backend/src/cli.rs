@@ -24,6 +24,7 @@ use crate::objects::ObjectStore;
 use crate::store;
 use crate::timefmt;
 
+/// 数据库文件名，位于配置的 `server.data_dir` 下（见 [`open_database`]）。
 pub const DB_FILE: &str = "home_storage.db";
 
 /// 顶层参数与子命令。
@@ -38,7 +39,7 @@ pub struct Cli {
     #[arg(short, long, global = true, value_name = "PATH")]
     pub config: Option<PathBuf>,
 
-    /// 覆盖配置文件里的 server.bind（启动服务时生效）
+    /// 覆盖配置文件里的 server.bind（启动服务与 `config check` 均生效）
     #[arg(long, global = true, value_name = "ADDR")]
     pub bind: Option<SocketAddr>,
 
@@ -50,15 +51,18 @@ pub struct Cli {
     #[arg(long, global = true, value_name = "LEVEL")]
     pub log_level: Option<String>,
 
+    /// 要执行的子命令；省略时启动服务。
     #[command(subcommand)]
     pub command: Option<Command>,
 }
 
 impl Cli {
+    /// 实际使用的配置文件路径：`--config` 优先，否则用 [`config::DEFAULT_CONFIG_PATH`]。
     pub fn config_path(&self) -> PathBuf {
         config::resolve_config_path(self.config.as_deref())
     }
 
+    /// 把命令行上的 `--bind` / `--data-dir` / `--log-level` 收集为 [`config::Overrides`]。
     pub fn overrides(&self) -> config::Overrides {
         config::Overrides {
             bind: self.bind,
@@ -68,15 +72,18 @@ impl Cli {
     }
 }
 
+/// `home_storage` 的非服务子命令；由 [`run_command`] 分发，省略时由 `main.rs` 启动服务。
 #[derive(Debug, Subcommand, PartialEq, Eq)]
 pub enum Command {
     /// 管理配置文件
     Config {
+        /// 要执行的配置动作（`init` / `check`）。
         #[command(subcommand)]
         action: ConfigAction,
     },
     /// 管理成员
     Admin {
+        /// 要执行的成员管理动作。
         #[command(subcommand)]
         action: AdminAction,
     },
@@ -84,6 +91,7 @@ pub enum Command {
     Backup,
 }
 
+/// `config` 子命令的动作。
 #[derive(Debug, Subcommand, PartialEq, Eq)]
 pub enum ConfigAction {
     /// 生成默认配置文件
@@ -96,6 +104,7 @@ pub enum ConfigAction {
     Check,
 }
 
+/// `admin` 子命令的动作（目前只有创建第一个管理员）。
 #[derive(Debug, Subcommand, PartialEq, Eq)]
 pub enum AdminAction {
     /// 创建第一个管理员（库里已有成员时拒绝）
@@ -110,6 +119,12 @@ pub enum AdminAction {
 }
 
 /// 打开（必要时创建）数据库并跑迁移。
+///
+/// 会先创建 `data_dir` 目录，数据库文件为 `data_dir` 下的 [`DB_FILE`]。
+///
+/// # Errors
+///
+/// 无法创建目录、无法打开 SQLite 文件（最多 [`db::DEFAULT_MAX_CONNECTIONS`] 个连接）或迁移失败时返回错误。
 pub async fn open_database(data_dir: &Path) -> Result<SqlitePool, Box<dyn std::error::Error>> {
     std::fs::create_dir_all(data_dir)?;
     let pool = db::connect_file(&data_dir.join(DB_FILE), db::DEFAULT_MAX_CONNECTIONS).await?;
@@ -117,14 +132,22 @@ pub async fn open_database(data_dir: &Path) -> Result<SqlitePool, Box<dyn std::e
     Ok(pool)
 }
 
+/// [`create_admin`] 的结果。
 #[derive(Debug, PartialEq, Eq)]
 pub enum CreateAdminOutcome {
+    /// 创建成功：新管理员已以 `is_admin = true` 写入 `members`。
     Created,
     /// 库里已经有成员了。**拒绝**创建，防止误建第二个管理员。
     MembersExist,
 }
 
 /// 创建第一个管理员。库里已有成员时不做任何事。
+///
+/// `username` 会先 `trim`；空用户名或空密码直接报错。成功时新成员的 `is_admin` 为 `true`。
+///
+/// # Errors
+///
+/// `username` `trim` 后为空、`plain_password` 为空、密码哈希失败或数据库读写失败时返回错误。
 pub async fn create_admin(
     pool: &SqlitePool,
     username: &str,
@@ -142,7 +165,7 @@ pub async fn create_admin(
     }
 
     let hash = password::hash_password(plain_password)?;
-    // 成员的 id 用随机 32 字节的 base64url 形态；文件用的 ULID 在 #19 引入。
+    // 成员的 id 用随机 32 字节的 base64url 形态；文件用时间有序的 ULID 形态（见 `ids::new_id`，#19）。
     let id = token::generate()?;
     store::create_member(pool, &id, username, &hash, true, clock::now_ms()).await?;
     Ok(CreateAdminOutcome::Created)
@@ -152,6 +175,13 @@ pub async fn create_admin(
 ///
 /// 用 `VACUUM INTO` 而不是直接拷文件：正被写入的 SQLite 文件拷出来可能是半截状态，
 /// 而 `VACUUM INTO` 产出的是**一致性快照**（#13）。
+///
+/// 快照写在 `work_dir` 下，上传的 key 形如 `backups/db/db-<日期>.sqlite`；
+/// 无论上传成功与否都会删除本地快照。
+///
+/// # Errors
+///
+/// 创建 `work_dir`、执行 `VACUUM INTO`、读取快照或上传对象存储失败时返回错误（本地快照仍会清理）。
 pub async fn backup_database(
     pool: &SqlitePool,
     store: &dyn ObjectStore,
@@ -201,6 +231,8 @@ fn read_password_from_stdin() -> Result<String, String> {
 }
 
 /// 执行非服务子命令，返回退出码。
+///
+/// 退出码：`0` 成功，`1` 配置/数据库/上传等运行失败，`2` 参数用法错误或读取 stdin 失败。
 pub async fn run_command(cli: &Cli, command: &Command) -> i32 {
     match command {
         Command::Config { action } => run_config(cli, action),
@@ -574,7 +606,6 @@ mod tests {
             meta.content_type.as_deref(),
             Some("application/vnd.sqlite3")
         );
-        // 本地快照必须被清掉
         assert!(!work_dir.join("db-20261207.sqlite").exists());
 
         pool.close().await;

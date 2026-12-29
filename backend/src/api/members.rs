@@ -16,10 +16,11 @@ use crate::auth::{password, token};
 use crate::clock;
 use crate::store;
 
-/// 密码最短长度。决策票没规定，取一个不高不低的默认值。
+/// 密码最短长度；需求未规定下限，8 是平衡安全与可用性的默认值。
 const MIN_PASSWORD_LEN: usize = 8;
 const MAX_USERNAME_LEN: usize = 64;
 
+/// 挂载成员管理路由：成员列表/创建、编辑、会话撤销与当前成员改密。
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/members", get(list_members).post(create_member))
@@ -28,23 +29,33 @@ pub fn routes() -> Router<AppState> {
         .route("/api/auth/password", post(change_password))
 }
 
+/// 创建成员请求体。
 #[derive(Debug, Deserialize)]
 pub struct CreateMemberBody {
+    /// 登录名；服务端会 `trim`，长度上限为 64 个字符，唯一性大小写不敏感。
     pub username: String,
+    /// 初始密码明文；至少 8 个字符，入库前做 argon2 哈希。
     pub password: String,
+    /// 是否管理员；缺省为 `false`。
     #[serde(default)]
     pub is_admin: bool,
 }
 
+/// 编辑成员请求体；字段均可省略，只更新出现的字段。
 #[derive(Debug, Deserialize, Default)]
 pub struct UpdateMemberBody {
+    /// `Some(true)` 禁用、`Some(false)` 启用；禁用会同时撤销该成员的全部会话。
     pub disabled: Option<bool>,
+    /// 管理员重置该成员的密码；设置后会撤销其全部会话，且不保留当前会话。
     pub password: Option<String>,
 }
 
+/// 当前成员改密请求体。
 #[derive(Debug, Deserialize)]
 pub struct ChangePasswordBody {
+    /// 旧密码明文；用于确认当前会话持有人知道密码，错误返回 `invalid_credentials`。
     pub current: String,
+    /// 新密码明文；至少 8 个字符。
     pub new: String,
 }
 
@@ -98,6 +109,11 @@ async fn verify_in_background(raw: String, stored: String) -> Result<bool, ApiEr
         .map_err(|_| ApiError::internal("password verification task failed"))
 }
 
+/// 管理员列出全部成员（含已禁用）；响应由 `member_json` 显式挑字段，绝不返回密码哈希。
+///
+/// # Errors
+///
+/// 未登录（401）、非管理员（403）或数据库查询失败（500）时返回 [`ApiError`]。
 pub async fn list_members(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -109,6 +125,13 @@ pub async fn list_members(
     })))
 }
 
+/// 管理员创建成员：校验用户名与密码、哈希后写库，返回 `201` 与新成员 JSON。
+///
+/// # Errors
+///
+/// 未登录（401）、非管理员（403）、用户名或密码非法（400 `invalid_username` /
+/// `weak_password`）、用户名已存在（409 `username_taken`）、哈希、id 生成或数据库失败（500）时
+/// 返回 [`ApiError`]。
 pub async fn create_member(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -160,6 +183,13 @@ pub async fn create_member(
     Ok((StatusCode::CREATED, Json(member_json(&member))))
 }
 
+/// 管理员修改成员：禁用/启用与重置密码，可同时生效；禁用或重置密码都会撤销目标成员的全部会话。
+///
+/// # Errors
+///
+/// 未登录（401）、非管理员（403）、目标不存在（404）、禁用最后一个可用管理员
+/// （409 `last_admin`）、新密码过短（400 `weak_password`）或哈希、数据库失败（500）时
+/// 返回 [`ApiError`]。
 pub async fn update_member(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -208,6 +238,13 @@ pub async fn update_member(
     Ok(Json(member_json(&updated)))
 }
 
+/// 管理员撤销目标成员的全部会话；目标是操作者本人时保留当前这条会话。
+///
+/// 响应 `{"revoked": n}` 中 `n` 是本次实际被撤销的会话数。
+///
+/// # Errors
+///
+/// 未登录（401）、非管理员（403）、目标不存在（404）或数据库更新失败（500）时返回 [`ApiError`]。
 pub async fn revoke_sessions(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -231,6 +268,12 @@ pub async fn revoke_sessions(
     Ok(Json(json!({ "revoked": revoked })))
 }
 
+/// 当前登录成员改密：校验旧密码后更新哈希，再撤销除当前会话外的所有会话，成功返回 `204`。
+///
+/// # Errors
+///
+/// 未登录（401）、旧密码错误（401 `invalid_credentials`）、新密码过短（400 `weak_password`）或
+/// 哈希、数据库、会话撤销失败（500）时返回 [`ApiError`]。
 pub async fn change_password(
     State(state): State<AppState>,
     headers: HeaderMap,

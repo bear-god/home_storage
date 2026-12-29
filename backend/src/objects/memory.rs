@@ -9,19 +9,28 @@ use super::{ObjectMeta, ObjectStore, StoreError};
 
 /// 用 `BTreeMap` 而不是 `HashMap`：`list` 需要按 key 升序，
 /// 而 OSS 的 `ListObjectsV2` 本身也是字典序。
+///
+/// 内部互斥锁中毒时，公共方法都会 panic。
 #[derive(Debug, Default)]
 pub struct MemoryObjectStore {
     objects: Mutex<BTreeMap<String, ObjectMeta>>,
-    /// 真实内容。只有 `put` 写进来的对象才有；`put(meta)` 模拟「客户端已传完」但不带内容。
+    /// 真实对象内容；仅 `write_object` 写入，`put` 只登记元数据、不带内容。
     contents: Mutex<BTreeMap<String, Vec<u8>>>,
 }
 
 impl MemoryObjectStore {
+    /// 创建一个空的内存对象存储。
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 直接放入一个对象（模拟「客户端已经传完」）。
+    /// 直接登记一个对象（模拟「客户端已经传完」）。
+    ///
+    /// 只写元数据、不写真实内容；同名 key 会覆盖元数据，但不清理已有的真实内容。
+    ///
+    /// # Panics
+    ///
+    /// 内部互斥锁中毒时 panic。
     pub fn put(&self, meta: ObjectMeta) {
         self.objects
             .lock()
@@ -29,6 +38,11 @@ impl MemoryObjectStore {
             .insert(meta.key.clone(), meta);
     }
 
+    /// 判断 key 是否已登记。
+    ///
+    /// # Panics
+    ///
+    /// 内部互斥锁中毒时 panic。
     pub fn contains(&self, key: &str) -> bool {
         self.objects
             .lock()
@@ -36,6 +50,11 @@ impl MemoryObjectStore {
             .contains_key(key)
     }
 
+    /// 已登记对象的数量。
+    ///
+    /// # Panics
+    ///
+    /// 内部互斥锁中毒时 panic。
     pub fn len(&self) -> usize {
         self.objects
             .lock()
@@ -43,6 +62,11 @@ impl MemoryObjectStore {
             .len()
     }
 
+    /// 是否没有任何已登记对象。
+    ///
+    /// # Panics
+    ///
+    /// 内部互斥锁中毒时 panic。
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -88,8 +112,8 @@ impl ObjectStore for MemoryObjectStore {
         key: &str,
         max_bytes: usize,
     ) -> Result<Option<Vec<u8>>, StoreError> {
-        // 服务端写进来的对象有真实内容；模拟客户端上传的对象只有元数据，
-        // 这时按登记的 `content_type` 造一个合法前缀，让 magic 检查能通过。
+        // 服务端写进来的对象有真实内容；模拟客户端上传的对象（`put`）只有元数据，
+        // 这时按登记的 `content_type` 造一个合法文件头，让 magic 检查能通过。
         if let Some(bytes) = self
             .contents
             .lock()

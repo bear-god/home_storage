@@ -14,8 +14,11 @@ use sha2::{Digest, Sha256};
 
 type HmacSha256 = Hmac<Sha256>;
 
+/// 签名算法名，写入 `Authorization` 与 policy 的 `x-oss-signature-version`。
 pub const ALGORITHM: &str = "OSS4-HMAC-SHA256";
+/// OSS 的 V4 服务名，参与 `Scope` 与派生链第三步。
 pub const SERVICE: &str = "oss";
+/// V4 请求版本串，是 `Scope` 的末段与派生链最后一步。
 pub const REQUEST_VERSION: &str = "aliyun_v4_request";
 
 /// 小写十六进制。手写而不是引 `hex`，少一个依赖。
@@ -28,6 +31,7 @@ pub fn to_hex(bytes: &[u8]) -> String {
     out
 }
 
+/// 对数据求 SHA-256，返回小写十六进制；用于规范化请求哈希与待签名字符串。
 pub fn sha256_hex(data: &[u8]) -> String {
     to_hex(&Sha256::digest(data))
 }

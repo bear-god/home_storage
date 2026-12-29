@@ -19,6 +19,7 @@ use crate::sign::request::{
     authorization_header, encode_query_component, encode_uri_path, Credentials, SignInput,
 };
 
+/// 通过阿里云 OSS REST API 实现 [`ObjectStore`] 的客户端。
 pub struct OssStore {
     client: Client,
     bucket: String,
@@ -30,6 +31,13 @@ pub struct OssStore {
 }
 
 impl OssStore {
+    /// 创建 OSS 客户端。
+    ///
+    /// `api_endpoint` 为区域级 endpoint，末尾斜杠会被去掉；每次请求超时固定为 30 秒。
+    ///
+    /// # Errors
+    ///
+    /// 无法构建 HTTP 客户端（如 TLS 初始化失败）时返回 [`StoreError`]。
     pub fn new(
         api_endpoint: impl Into<String>,
         bucket: impl Into<String>,
@@ -68,7 +76,8 @@ impl OssStore {
         }
     }
 
-    /// 把区域级 endpoint 拼成虚拟主机风格的请求 URL。
+    /// 把区域级 endpoint 拼成虚拟主机风格的请求 URL；
+    /// host 已以 `<bucket>.` 开头时原样使用，不再重复拼接。
     fn request_url(&self, key: &str, query_string: &str) -> String {
         let (scheme, host) = self
             .api_endpoint
@@ -260,7 +269,7 @@ impl ObjectStore for OssStore {
                 None => break,
             }
 
-            // 安全阀：前缀扫错时不要把进程拖死。
+            // 安全阀：前缀扫错时不要把进程拖死；超过 100_000 条后提前结束，结果会不完整。
             if collected.len() > 100_000 {
                 break;
             }

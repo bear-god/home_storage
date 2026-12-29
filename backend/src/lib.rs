@@ -37,8 +37,13 @@ use api::AppState;
 /// 组装路由。
 ///
 /// 端点契约的唯一来源是 `utoipa` 生成的 OpenAPI（#10）；目前尚未接入。
+///
+/// # Panics
+///
+/// 当 `state.config.web_origin` 不是合法的 HTTP header 值（如含非法字符）时 panic；
+/// [`config::load_app_config`] 已校验该字段，正常启动不会触发。
 pub fn app(state: AppState) -> Router {
-    // 前端与 API 跨源但同站（ADR-0003）：只允许配置的前端 Origin，并允许携带 Cookie。
+    // 前端与 API 跨源但同站：登录态在 cookie 里，所以只允许配置的前端 Origin 并允许携带凭证。
     let web_origin = HeaderValue::from_str(&state.config.web_origin)
         .expect("http.web_origin is not a valid origin (e.g. https://hs.beargod.cool)");
     let cors = CorsLayer::new()

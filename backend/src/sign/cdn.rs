@@ -1,4 +1,5 @@
-//! 媒体域名的 Type A 鉴权 URL（ADR-0002、ADR-0005）。
+//! 媒体域名的 Type A 鉴权 URL：读路径走 CDN Type A 鉴权，媒体子域由 ESA
+//! 边缘函数完成校验（票据 #3）。
 //!
 //! ```text
 //! auth_key = <ts>-<rand>-<uid>-md5(<encoded_path>-<ts>-<rand>-<uid>-<PrivateKey>)
@@ -15,7 +16,7 @@ use md5::{Digest, Md5};
 use super::v4::to_hex;
 
 /// 把对象 key 转成参与签名的 URI：以 `/` 开头，非 unreserved 字符百分号编码，
-/// 保留 `/`、`-`、`.`、`_`、`~`（与 CDN 边缘函数里的实现一致）。
+/// 保留 `/`、`-`、`.`、`_`、`~`（与 ESA 边缘函数里的实现一致）。
 pub fn encode_path(object_key: &str) -> String {
     let mut out = String::with_capacity(object_key.len() + 1);
     out.push('/');
@@ -30,14 +31,15 @@ pub fn encode_path(object_key: &str) -> String {
     out
 }
 
-/// 计算 `auth_key` 的值。`uid` 按 ADR-0005 固定为 `"0"`。
+/// 计算 `auth_key` 的值。`path` 必须是 [`encode_path`] 编码后的路径，`timestamp`
+/// 是秒级 Unix 时间戳；`uid` 固定为 `"0"`，与 ESA 边缘函数一致。
 pub fn auth_key(path: &str, timestamp: i64, rand: &str, uid: &str, private_key: &str) -> String {
     let to_hash = format!("{path}-{timestamp}-{rand}-{uid}-{private_key}");
     let digest = Md5::digest(to_hash.as_bytes());
     format!("{timestamp}-{rand}-{uid}-{}", to_hex(&digest))
 }
 
-/// 拼出可直接放进 `<img src>` / `<video src>` 的 URL。
+/// 拼出可直接放进 `<img src>` / `<video src>` 的 HTTPS 鉴权 URL，`uid` 固定为 `"0"`。
 pub fn signed_url(
     host: &str,
     object_key: &str,

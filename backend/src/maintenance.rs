@@ -12,12 +12,19 @@ use crate::store;
 
 /// intent 超过这个时长仍未 `active` 就算过期待清理（#11 路径 A）。
 pub const STALE_AFTER_MS: i64 = 24 * 60 * 60 * 1000;
-/// 软删保留期（#11）。
+/// 软删后对象的保留时长：到期由 [`purge_deleted`] 物理删除（#11）。
 pub const RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 /// 单次清理的上限，避免长时间持锁。
 pub const BATCH_LIMIT: usize = 500;
 
 /// 清掉超时未完成的上传：删对象，把记录标成 `expired`（**保留行**做审计）。
+///
+/// 单次最多处理 [`BATCH_LIMIT`] 条；删除对象失败被忽略（对象可能从未到达或只传了一半），
+/// 数据库更新失败则中止本次循环；对象删除真正失败时残留对象由对账报告。
+///
+/// # Errors
+///
+/// 查询过期记录或更新数据库失败时返回错误；对象存储的删除错误被忽略。
 pub async fn expire_stale(
     pool: &SqlitePool,
     store: &dyn ObjectStore,
@@ -42,6 +49,12 @@ pub async fn expire_stale(
 }
 
 /// 物理删除过了保留期的软删记录：先删缩略图对象，再删主对象，最后删行。
+///
+/// 单次最多处理 [`BATCH_LIMIT`] 条；删除对象失败会被忽略并继续删行，残留对象由对账报告。
+///
+/// # Errors
+///
+/// 查询缩略图或删除数据库行失败时返回错误；对象存储的删除错误被忽略。
 pub async fn purge_deleted(
     pool: &SqlitePool,
     store: &dyn ObjectStore,
@@ -58,7 +71,6 @@ pub async fn purge_deleted(
                 let _ = store.delete(&thumb.object_key).await;
             }
         }
-        // 顺序不能反：对象先走，行后走。
         let _ = store.delete(&file.object_key).await;
         store::delete_file_row(pool, &file.id).await?;
         handled += 1;
@@ -78,12 +90,20 @@ pub struct ReconcileReport {
 }
 
 impl ReconcileReport {
+    /// 仅当孤儿对象与缺失对象都为空时返回 `true`，即桶与数据库一致。
     pub fn is_clean(&self) -> bool {
         self.orphan_objects.is_empty() && self.missing_objects.is_empty()
     }
 }
 
 /// 比对 `originals/` 与 `thumbs/` 前缀下的对象和数据库记录。
+///
+/// 预期集合取所有 `active` 记录（含回收站里尚未物理删除的）的原始对象与缩略图对象；
+/// 仍在 `pending` 等未完成状态的对象会被当成孤儿。
+///
+/// # Errors
+///
+/// 查询数据库或列举对象存储失败时返回错误。
 pub async fn reconcile(
     pool: &SqlitePool,
     store: &dyn ObjectStore,
@@ -242,8 +262,6 @@ mod tests {
         let pool = pool().await;
         let store = MemoryObjectStore::new();
         insert_file(&pool, "f1", "originals/2026/12/f1", "active", 0).await;
-        // 有记录无对象
-        // 有对象无记录
         store.put(ObjectMeta::new("originals/2026/12/ghost", 1));
 
         let report = reconcile(&pool, &store).await.unwrap();

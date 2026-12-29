@@ -28,6 +28,7 @@ const TAKEN_AT_FLOOR_MS: i64 = 631_152_000_000;
 /// `taken_at` 允许的最晚时间：现在 + 1 天（容忍时区与相机时钟偏差）。
 const TAKEN_AT_CEILING_SKEW_MS: i64 = 24 * 60 * 60 * 1000;
 
+/// 上传路径：单次直传或分片直传，由文件大小经 [`mode_for`] 选出。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UploadMode {
     /// `≤ SINGLE_PATH_LIMIT`：走 PostObject，policy 把大小钉死。
@@ -37,6 +38,7 @@ pub enum UploadMode {
 }
 
 impl UploadMode {
+    /// API 响应里表示上传模式的稳定字符串：`"single"` 或 `"multipart"`。
     pub fn as_str(self) -> &'static str {
         match self {
             UploadMode::Single => "single",
@@ -45,14 +47,17 @@ impl UploadMode {
     }
 }
 
+/// 判断类型是否在 [`ALLOWED_TYPES`] 白名单内；精确匹配，不做大小写或参数归一化。
 pub fn is_allowed_type(content_type: &str) -> bool {
     ALLOWED_TYPES.contains(&content_type)
 }
 
+/// 判断大小是否在 `1..=MAX_BYTES` 内；0 与负数都不合法。
 pub fn is_allowed_size(size: i64) -> bool {
     size > 0 && size <= MAX_BYTES
 }
 
+/// 按大小选上传路径：不超过 [`SINGLE_PATH_LIMIT`]（含等于）走单次直传，更大走分片。
 pub fn mode_for(size: i64) -> UploadMode {
     if size > SINGLE_PATH_LIMIT {
         UploadMode::Multipart
@@ -93,6 +98,11 @@ fn is_heif_brand(prefix: &[u8]) -> bool {
 /// 把客户端上报的拍摄时间钳制到合理区间（#8）。
 ///
 /// 不钳制的话，一条伪造的未来时间戳能把照片钉在时间线顶部，还会污染游标。
+///
+/// # Panics
+///
+/// 当 `now_ms` 早于 `1989-12-31T00:00:00Z` 时，钳制区间上下界倒置，`i64::clamp` 会 panic；
+/// 传入当前时间不会触发。
 pub fn clamp_taken_at(value: i64, now_ms: i64) -> i64 {
     let ceiling = now_ms.saturating_add(TAKEN_AT_CEILING_SKEW_MS);
     value.clamp(TAKEN_AT_FLOOR_MS, ceiling)

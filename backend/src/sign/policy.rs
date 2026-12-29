@@ -1,4 +1,4 @@
-//! PostObject 的 V4 policy 与表单字段（ADR-0001、票据 #2）。
+//! PostObject 的 V4 policy 与表单字段（票据 #2：浏览器直传 OSS，后端只签票据）。
 //!
 //! policy 是这一段里唯一由我们**逐字节生成**的 JSON：它直接进 base64、再进 HMAC，
 //! 任何多余的空白都会让签名和 OSS 侧的重算对不上。所以这里手写字符串，
@@ -9,12 +9,19 @@ use base64::Engine as _;
 
 use super::v4;
 
+/// `policy` 与表单生成过程中的错误。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PolicyError {
     /// 值里含有会破坏 JSON 的字符。
-    UnsafeValue { field: &'static str },
+    UnsafeValue {
+        /// 含不安全字符的字段名，用于定位是哪个参数。
+        field: &'static str,
+    },
     /// 申报的大小必须为正。
-    InvalidLength { declared: i64 },
+    InvalidLength {
+        /// 调用方传入的 `content_length` 原值。
+        declared: i64,
+    },
     /// 时间戳短于 `YYYYMMDDTHHMMSSZ` 的前 8 位。
     InvalidTimestamp,
 }
@@ -35,22 +42,30 @@ impl std::fmt::Display for PolicyError {
 
 impl std::error::Error for PolicyError {}
 
+/// 生成 PostObject policy 所需的参数。
 #[derive(Debug, Clone, Copy)]
 pub struct PolicyParams<'a> {
+    /// OSS bucket 名。
     pub bucket: &'a str,
+    /// 阿里云 AccessKey ID，写入 `x-oss-credential`。
     pub access_key_id: &'a str,
+    /// 区域 ID，如 `cn-chengdu`。
     pub region: &'a str,
     /// ISO8601，如 `20261207T080000Z`。前 8 位即签名用的 date。
     pub timestamp: &'a str,
     /// ISO8601 GMT，如 `2026-12-07T16:00:00.000Z`。
     pub expiration: &'a str,
+    /// STS 临时凭证；为 `Some` 时写进 policy 与表单。
     pub security_token: Option<&'a str>,
+    /// 对象 key，policy 用它钉死表单的 `key`。
     pub object_key: &'a str,
+    /// 上传的 MIME 类型，policy 用 `Content-Type` 条件钉死。
     pub content_type: &'a str,
     /// 申报的字节数。policy 用它把上传大小钉死成 `[n, n]`（票据 #2）。
     pub content_length: i64,
 }
 
+/// 已签名的 PostObject 表单。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PostForm {
     /// POST 的目标地址，即 bucket 的对外域名。
@@ -75,7 +90,14 @@ fn date_of(timestamp: &str) -> Result<&str, PolicyError> {
     timestamp.get(..8).ok_or(PolicyError::InvalidTimestamp)
 }
 
-/// 生成 policy JSON。字段顺序是固定的，改动它就等于让所有已发出的签名失效。
+/// 生成 policy JSON。字段顺序与分隔符固定：policy 会逐字节进入 base64 与 HMAC，
+/// 任何改动都会改变签名内容。
+///
+/// # Errors
+///
+/// 任一字段含引号、反斜杠或控制字符时返回 [`PolicyError::UnsafeValue`]；
+/// `content_length <= 0` 返回 [`PolicyError::InvalidLength`]；
+/// `timestamp` 不足 8 位返回 [`PolicyError::InvalidTimestamp`]。
 pub fn build_policy(params: &PolicyParams<'_>) -> Result<String, PolicyError> {
     reject_unsafe("bucket", params.bucket)?;
     reject_unsafe("access_key_id", params.access_key_id)?;
@@ -122,7 +144,11 @@ pub fn build_policy(params: &PolicyParams<'_>) -> Result<String, PolicyError> {
     Ok(json)
 }
 
-/// 生成完整的 POST 表单（不含 `file`）。
+/// 生成完整的 POST 表单（不含 `file`）。`bucket_endpoint` 即表单提交的目标地址。
+///
+/// # Errors
+///
+/// 生成 policy 失败时原样返回 [`PolicyError`]。
 pub fn post_form(
     params: &PolicyParams<'_>,
     secret: &str,

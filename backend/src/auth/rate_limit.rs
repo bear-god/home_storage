@@ -13,11 +13,16 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-/// 判定结果。
+/// 限流判定的结果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
+    /// 放行本次尝试，并把它记入滑动窗口。
     Allow,
-    Deny { retry_after_ms: i64 },
+    /// 拒绝本次尝试；本次不记入窗口，等 `retry_after_ms` 毫秒后可重试。
+    Deny {
+        /// 距窗口滑出、可再次尝试的毫秒数，至少为 0。
+        retry_after_ms: i64,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -28,11 +33,14 @@ struct FailureState {
 
 /// 连续失败多少次开始退避。
 const BACKOFF_AFTER: u32 = 5;
-/// 退避上限。
+/// 退避上限（毫秒）。指数最多到 `1000 << 5 = 32000`，所以截到 30 秒。
 const MAX_BACKOFF_MS: i64 = 30_000;
 /// 失败状态多久没有新失败就重置（避免陈旧记录永远拖慢登录）。
 const FAILURE_RESET_MS: i64 = 60 * 60 * 1000;
 
+/// 按 key（通常是出口 IP）维护滑动窗口与连续失败退避的登录限流器。
+///
+/// 内部状态用 `Arc<Mutex<_>>` 共享，克隆后指向同一份计数。
 #[derive(Debug, Clone)]
 pub struct RateLimiter {
     limit: usize,
@@ -42,6 +50,11 @@ pub struct RateLimiter {
 }
 
 impl RateLimiter {
+    /// 创建限流器：`limit` 是每个窗口内允许的最大尝试次数，`window_ms` 是窗口长度（毫秒）。
+    ///
+    /// # Panics
+    ///
+    /// 当 `limit <= 0` 或 `window_ms <= 0` 时 panic。
     pub fn new(limit: usize, window_ms: i64) -> Self {
         assert!(limit > 0, "limit must be positive");
         assert!(window_ms > 0, "window_ms must be positive");
@@ -53,7 +66,11 @@ impl RateLimiter {
         }
     }
 
-    /// 记一次尝试，并判断是否放行。
+    /// 记一次尝试并判断是否放行；被拒绝的尝试不记入窗口。
+    ///
+    /// # Panics
+    ///
+    /// 内部互斥锁中毒时 panic。
     pub fn check(&self, key: &str, now_ms: i64) -> Decision {
         let mut hits = self.hits.lock().expect("rate limiter lock poisoned");
         let window_start = now_ms.saturating_sub(self.window_ms);
@@ -72,6 +89,11 @@ impl RateLimiter {
     }
 
     /// 记一次失败。返回下一次允许尝试需要等待的毫秒数（0 表示不拦）。
+    /// 距上次失败超过 `FAILURE_RESET_MS` 时连续失败数清零。
+    ///
+    /// # Panics
+    ///
+    /// 内部互斥锁中毒时 panic。
     pub fn record_failure(&self, key: &str, now_ms: i64) -> i64 {
         let mut failures = self.failures.lock().expect("rate limiter lock poisoned");
         let state = failures.entry(key.to_owned()).or_insert(FailureState {
@@ -93,6 +115,10 @@ impl RateLimiter {
     }
 
     /// 登录成功后清空失败计数。
+    ///
+    /// # Panics
+    ///
+    /// 内部互斥锁中毒时 panic。
     pub fn record_success(&self, key: &str) {
         self.failures
             .lock()
@@ -100,7 +126,13 @@ impl RateLimiter {
             .remove(key);
     }
 
-    /// 当前是否因为退避而被拦住。允许的尝试不消耗窗口。
+    /// 返回退避剩余的等待毫秒数；0 表示当前不被退避拦住。
+    ///
+    /// 只读失败状态，不改动滑动窗口。
+    ///
+    /// # Panics
+    ///
+    /// 内部互斥锁中毒时 panic。
     pub fn backoff_remaining(&self, key: &str, now_ms: i64) -> i64 {
         let failures = self.failures.lock().expect("rate limiter lock poisoned");
         let Some(state) = failures.get(key) else {

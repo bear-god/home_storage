@@ -21,15 +21,16 @@ use crate::sign::policy::{self, PolicyParams};
 use crate::store::{self, FileRow};
 use crate::timefmt;
 
-/// 票据有效期：1 小时。
+/// 上传票据与缩略图票据的有效期：1 小时。
 const TICKET_TTL_MS: i64 = 60 * 60 * 1000;
 /// 分片路径的 STS 会话时长（#2：单文件 900、分片 3600）。
 const MULTIPART_STS_TTL_SECONDS: i64 = 3_600;
 /// magic bytes 抽检读多少字节。
 const MAGIC_PROBE_BYTES: usize = 16;
-/// 缩略图档位。
+/// 允许的缩略图档位：`320`、`1280` 与视频封面 `cover`。
 const THUMB_VARIANTS: [&str; 3] = ["320", "1280", "cover"];
 
+/// 挂载上传相关路由：申请票据、刷新凭证、缩略图票据、完成与中止。
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/uploads", post(create_upload))
@@ -39,42 +40,63 @@ pub fn routes() -> Router<AppState> {
         .route("/api/uploads/{id}/abort", post(abort_upload))
 }
 
+/// 申请上传票据的请求体。
 #[derive(Debug, Deserialize)]
 pub struct CreateUploadBody {
+    /// 原始文件名，仅展示用（服务端 `trim` 后入库）。
     pub filename: String,
+    /// 客户端申报的字节数；须通过大小上限校验，并被钉进 policy 成为完成校验的权威大小。
     pub size: i64,
+    /// 申报的 MIME 类型；须精确命中白名单 `media::ALLOWED_TYPES`。
     pub content_type: String,
 }
 
+/// 客户端上报的展示元数据；字段均可缺省。
 #[derive(Debug, Deserialize, Default)]
 pub struct DisplayMetaBody {
+    /// 宽度（像素）。
     pub width: Option<i64>,
+    /// 高度（像素）。
     pub height: Option<i64>,
+    /// 视频时长（毫秒）。
     pub duration_ms: Option<i64>,
+    /// 拍摄时间（毫秒 epoch）；完成时会被钳制到允许区间，防止伪造未来时间。
     pub taken_at: Option<i64>,
 }
 
+/// 完成上传时声明的缩略图。
 #[derive(Debug, Deserialize)]
 pub struct ThumbDeclBody {
+    /// 档位，仅允许 `320`、`1280`、`cover`。
     pub variant: String,
+    /// 编码格式，仅允许 `webp` 或 `jpeg`。
     pub format: String,
 }
 
+/// 完成上传请求体。
 #[derive(Debug, Deserialize)]
 pub struct CompleteBody {
+    /// 客户端再次确认的字节数；须与发票据时申报的大小一致，否则返回 409 `size_mismatch`。
     pub size: i64,
+    /// 客户端上报的对象 ETag；当前服务端不校验此字段，以 `HeadObject` 结果为准。
     #[serde(default)]
     pub etag: Option<String>,
+    /// 展示元数据。
     #[serde(default)]
     pub meta: Option<DisplayMetaBody>,
+    /// 客户端声明的缩略图列表；服务端逐个核对桶中对象是否存在。
     #[serde(default)]
     pub thumbs: Vec<ThumbDeclBody>,
 }
 
+/// 申请缩略图上传票据的请求体。
 #[derive(Debug, Deserialize)]
 pub struct ThumbnailBody {
+    /// 档位：`320`、`1280` 或 `cover`。
     pub variant: String,
+    /// 编码格式：`webp` 或 `jpeg`，决定对象 content-type 与 key 扩展名。
     pub format: String,
+    /// 客户端申报的缩略图字节数；须通过大小范围校验并钉进 policy。
     pub size: i64,
 }
 
@@ -92,6 +114,13 @@ fn thumb_key(file: &FileRow, variant: &str, format: &str) -> String {
     format!("thumbs/{year:04}/{month:02}/{}/{variant}.{format}", file.id)
 }
 
+/// 申请上传票据：校验类型与大小，写入 `pending` 上传意图，按大小返回单文件 PostObject 表单
+/// 或分片上传所需的 STS 临时凭证；key、content-type 与大小都钉进 policy。
+///
+/// # Errors
+///
+/// 未登录（401）、类型不在白名单（400 `content_type_not_allowed`）、大小越界
+/// （400 `size_exceeded`）或 id 生成、签名、STS、数据库失败（500）时返回 [`ApiError`]。
 pub async fn create_upload(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -192,6 +221,14 @@ pub async fn create_upload(
     Ok(Json(response))
 }
 
+/// 为尚未完成的上传重新签发分片上传的 STS 临时凭证。
+///
+/// 仅上传者本人可访问；`active` 或 `aborted` 状态的上传返回 409 `conflict`。
+///
+/// # Errors
+///
+/// 未登录（401）、不存在或不属于当前成员（404）、上传已结束（409 `conflict`）或
+/// STS 请求失败（500）时返回 [`ApiError`]。
 pub async fn refresh_credentials(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -226,6 +263,12 @@ pub async fn refresh_credentials(
     })))
 }
 
+/// 为某次上传的缩略图签发 PostObject 上传表单；key 由服务端按文件日期、档位与格式派生。
+///
+/// # Errors
+///
+/// 未登录（401）、不存在或不属于当前成员（404）、档位/格式非法或大小越界（400）或
+/// 表单签名失败（500）时返回 [`ApiError`]。
 pub async fn thumbnail_ticket(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -294,6 +337,16 @@ pub async fn thumbnail_ticket(
     })))
 }
 
+/// 完成上传：用 `HeadObject` 复核对象存在性、大小与 content-type，并抽检 magic bytes；
+/// 通过后把记录置为 `active` 并登记声明的缩略图状态。
+///
+/// 幂等：已 `active` 的上传直接返回 `active`。缩略图缺失只记 `failed`，不影响主文件转 `active`；
+/// 声明大小与票据不符、对象大小/类型不符或 magic 不符都会拒绝，magic 不符还会删除已上传对象。
+///
+/// # Errors
+///
+/// 未登录（401）、不存在或不属于当前成员（404）、状态不允许完成或对象尚未可见/大小/类型不符
+/// （409）、magic 不符（400 `magic_mismatch`）或对象存储、数据库失败（500）时返回 [`ApiError`]。
 pub async fn complete_upload(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -422,6 +475,12 @@ pub async fn complete_upload(
     })))
 }
 
+/// 中止未完成的上传：把记录标为 `aborted` 并尽力删除可能已上传的对象；重复中止幂等。
+///
+/// # Errors
+///
+/// 未登录（401）、不存在或不属于当前成员（404）、文件已 `active`（409 `conflict`）或
+/// 数据库更新失败（500）时返回 [`ApiError`]。
 pub async fn abort_upload(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -820,7 +879,6 @@ mod tests {
         assert!(thumb_key.starts_with("thumbs/"), "{thumb_key}");
         assert!(thumb_key.ends_with("/320.webp"), "{thumb_key}");
 
-        // 未知档位必须拒绝
         let (status, body) = send(
             &session,
             post_json(

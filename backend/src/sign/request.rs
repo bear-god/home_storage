@@ -8,6 +8,7 @@
 
 use super::v4;
 
+/// `Authorization` 头生成时的错误。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignError {
     /// 时间戳短于 `YYYYMMDDTHHMMSSZ` 的前 8 位。
@@ -25,11 +26,11 @@ impl std::fmt::Display for SignError {
 impl std::error::Error for SignError {}
 
 /// 参与签名的一次请求。
-///
-/// `canonical_uri` 必须是**已 URI 编码**的资源路径（含 bucket），保持 `/` 不编码。
 #[derive(Debug, Clone, Copy)]
 pub struct SignInput<'a> {
+    /// HTTP 方法，如 `PUT`。
     pub method: &'a str,
+    /// 已 URI 编码的资源路径（含 bucket），保持 `/` 不编码。
     pub canonical_uri: &'a str,
     /// 原始查询参数，未编码；内部会编码并排序。
     pub query: &'a [(&'a str, &'a str)],
@@ -41,10 +42,14 @@ pub struct SignInput<'a> {
     pub payload: &'a str,
 }
 
+/// 签发请求签名所用的凭证。
 #[derive(Debug, Clone, Copy)]
 pub struct Credentials<'a> {
+    /// 阿里云 AccessKey ID，写入 `Credential`。
     pub access_key_id: &'a str,
+    /// 阿里云 AccessKey Secret，用于派生签名密钥。
     pub secret: &'a str,
+    /// 区域 ID，如 `cn-hangzhou`，写入 `Scope`。
     pub region: &'a str,
     /// ISO8601，如 `20250411T064124Z`。
     pub timestamp: &'a str,
@@ -133,6 +138,10 @@ pub fn canonical_request(input: &SignInput<'_>) -> String {
 }
 
 /// 生成 `Authorization` 头的值。
+///
+/// # Errors
+///
+/// `credentials.timestamp` 短于 8 位时返回 [`SignError::InvalidTimestamp`]。
 pub fn authorization_header(
     credentials: &Credentials<'_>,
     input: &SignInput<'_>,

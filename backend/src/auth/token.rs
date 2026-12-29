@@ -7,6 +7,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use sha2::{Digest, Sha256};
 
+/// 会话 token 的随机字节数；base64url 无填充编码后为 43 个字符。
 pub const TOKEN_BYTES: usize = 32;
 
 /// 生成 token 时的错误。
@@ -24,7 +25,11 @@ impl std::fmt::Display for TokenError {
 
 impl std::error::Error for TokenError {}
 
-/// 生成新 token。熵源来自操作系统。
+/// 生成新 token：32 字节 CSPRNG，base64url 无填充编码。
+///
+/// # Errors
+///
+/// 操作系统熵源失败时返回 [`TokenError`]。
 pub fn generate() -> Result<String, TokenError> {
     let mut buffer = [0u8; TOKEN_BYTES];
     getrandom::getrandom(&mut buffer).map_err(|_| TokenError)?;

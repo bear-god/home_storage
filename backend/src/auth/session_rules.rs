@@ -3,19 +3,22 @@
 //! 30 天滑动过期（#10）：只有距上次续期超过 1 天才写库，
 //! 否则每个请求都更新一次会让「读」变成「写」，SQLite 的单写者直接成为瓶颈。
 
-/// 会话总有效期。
+/// 会话总有效期（毫秒）：30 天滑动过期。
 pub const SESSION_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
-/// 续期节流：距上次续期超过这个间隔才更新。
+/// 续期节流间隔（毫秒）：距上次续期严格超过 1 天才写库。
 pub const RENEW_AFTER_MS: i64 = 24 * 60 * 60 * 1000;
 
+/// 判断会话在 `now_ms` 是否已过期；`now_ms >= expires_at` 即过期（边界含等于）。
 pub fn is_expired(expires_at: i64, now_ms: i64) -> bool {
     now_ms >= expires_at
 }
 
+/// 距上次续期是否已超过 1 天（严格大于 `RENEW_AFTER_MS`），用于节流写库。
 pub fn should_extend(last_seen_at: i64, now_ms: i64) -> bool {
     now_ms.saturating_sub(last_seen_at) > RENEW_AFTER_MS
 }
 
+/// 从 `now_ms` 起算下一个过期时间；饱和加法避免溢出。
 pub fn next_expiry(now_ms: i64) -> i64 {
     now_ms.saturating_add(SESSION_TTL_MS)
 }

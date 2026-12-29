@@ -34,11 +34,11 @@ impl From<argon2::password_hash::Error> for PasswordError {
     }
 }
 
-/// 内存成本，单位 KiB。
+/// OWASP 推荐的 argon2id 内存成本，单位 KiB（19 MiB）；再高会让小 ECS 上的并发登录吃光内存。
 pub const MEMORY_KIB: u32 = 19_456;
-/// 迭代次数。
+/// OWASP 推荐的 argon2id 迭代次数。
 pub const TIME_COST: u32 = 2;
-/// 并行度。
+/// OWASP 推荐的 argon2id 并行度。
 pub const PARALLELISM: u32 = 1;
 
 fn hasher() -> Argon2<'static> {
@@ -52,6 +52,11 @@ fn hasher() -> Argon2<'static> {
 /// 盐自己用 `getrandom` 取，而不是走 `SaltString::generate(&mut OsRng)`：
 /// 后者的 `OsRng` 来自 `password_hash::rand_core` 的 re-export，
 /// 是否可用取决于 argon2 的 feature 组合，且会引入第二个熵源版本。
+///
+/// # Errors
+///
+/// 操作系统熵源失败返回 [`PasswordError::RandomSource`]；
+/// 哈希失败返回 [`PasswordError::Hash`]。
 pub fn hash_password(password: &str) -> Result<String, PasswordError> {
     let mut bytes = [0u8; 16];
     getrandom::getrandom(&mut bytes).map_err(|_| PasswordError::RandomSource)?;

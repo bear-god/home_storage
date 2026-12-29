@@ -14,6 +14,9 @@ use crate::auth::{cookie, password, session_rules, token};
 use crate::clock;
 use crate::store;
 
+/// 认证路由：`POST /api/auth/login`、`POST /api/auth/logout`、`GET /api/auth/me`。
+///
+/// `login` 下发 `Set-Cookie`，`logout` 撤销会话并清空 cookie，`me` 返回当前登录成员。
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/auth/login", post(login))
@@ -21,9 +24,12 @@ pub fn routes() -> Router<AppState> {
         .route("/api/auth/me", get(me))
 }
 
+/// 登录请求体。
 #[derive(Debug, Deserialize)]
 pub struct LoginRequest {
+    /// 登录名；匹配时大小写不敏感（库内用户名列 `COLLATE NOCASE`）。
     pub username: String,
+    /// 明文密码，仅在本次校验中与 Argon2 哈希比对，不落库也不记入日志。
     pub password: String,
 }
 
@@ -46,7 +52,15 @@ fn session_token(headers: &HeaderMap) -> Option<String> {
     cookie::token_from_header(raw).map(str::to_owned)
 }
 
-/// 解析会话，并在需要时做滑动续期。
+/// 解析 cookie 中的会话 token，校验会话有效且成员未禁用，并在需要时做滑动续期。
+///
+/// 续期只在距上次使用超过 `RENEW_AFTER_MS`（1 天）时写库，
+/// 避免每个请求都把读变成写。
+///
+/// # Errors
+///
+/// 未带 cookie、无对应有效会话（不存在、过期或已撤销）或成员已禁用时返回
+/// 401 `unauthenticated`；数据库操作失败时返回 500 `internal`。
 pub(crate) async fn require_session(
     state: &AppState,
     headers: &HeaderMap,
@@ -71,7 +85,12 @@ pub(crate) async fn require_session(
     Ok((session, member))
 }
 
-/// 要求管理员。非管理员返回 403（#12：前端隐藏按钮不等于权限，服务端必须校验）。
+/// 要求管理员。前端隐藏按钮不等于权限，服务端必须在此校验（#12）。
+///
+/// # Errors
+///
+/// 会话校验失败时按 [`require_session`] 返回 401 或 500；已登录但不是管理员时返回
+/// 403 `forbidden`。
 pub(crate) async fn require_admin(
     state: &AppState,
     headers: &HeaderMap,
@@ -83,6 +102,22 @@ pub(crate) async fn require_admin(
     Ok((session, member))
 }
 
+/// 登录：校验用户名密码后创建会话，并在响应中下发 `Set-Cookie`（`hs_session`）。
+///
+/// 按 `X-Forwarded-For` 的首个地址限流：先查连续失败退避，再查滑动窗口。
+/// 密码校验是 CPU 密集操作，放到阻塞线程池执行。
+///
+/// # Errors
+///
+/// 处于退避期或超过滑动窗口上限时返回 429 `rate_limited`；用户名不存在、密码错误或
+/// 账号已禁用统一返回 401 `invalid_credentials`；数据库、密码校验任务或 token 生成失败
+/// 时返回 500 `internal`。请求体 JSON 解析失败由 `axum::Json` 提取器自行响应，
+/// 不经过 [`ApiError`]。
+///
+/// # Panics
+///
+/// 仅当拼出的 cookie 值不是合法 HTTP header 值时 panic；token 是无填充 base64url，
+/// 正常情况下不会触发。
 pub async fn login(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -167,6 +202,14 @@ pub async fn login(
     Ok(response)
 }
 
+/// 返回当前登录成员的信息（`id`、`username`、`is_admin`）。
+///
+/// 成功调用可能触发会话滑动续期。
+///
+/// # Errors
+///
+/// 未登录或会话无效时返回 401 `unauthenticated`；会话校验或续期时数据库操作失败返回
+/// 500 `internal`。
 pub async fn me(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -179,6 +222,18 @@ pub async fn me(
     })))
 }
 
+/// 登出：撤销当前会话并下发 `Max-Age=0` 的 cookie，让浏览器立即丢弃。
+///
+/// 撤销后该 token 的后续请求一律 401；未携带有效会话时也返回 401，而不是静默成功。
+///
+/// # Errors
+///
+/// 未登录或会话无效时返回 401 `unauthenticated`；写库撤销会话失败时返回 500 `internal`。
+///
+/// # Panics
+///
+/// 仅当清空 cookie 的固定文本不是合法 HTTP header 值时 panic；该文本是静态 ASCII，
+/// 实际不会触发。
 pub async fn logout(
     State(state): State<AppState>,
     headers: HeaderMap,

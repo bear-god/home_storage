@@ -10,6 +10,7 @@ use super::{ObjectMeta, ObjectStore, StoreError};
 
 const MESSAGE: &str = "object storage not available yet (see #26)";
 
+/// 未接入对象存储时的占位实现：所有操作都明确返回错误，绝不静默退化到内存实现。
 #[derive(Debug, Default, Clone)]
 pub struct UnavailableStore;
 

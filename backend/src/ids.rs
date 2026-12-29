@@ -8,6 +8,7 @@
 const CROCKFORD: [u8; 32] = *b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const ID_LEN: usize = 26;
 
+/// 生成对象 id 时无法从操作系统取得随机熵。
 #[derive(Debug)]
 pub struct IdError;
 
@@ -19,6 +20,12 @@ impl std::fmt::Display for IdError {
 
 impl std::error::Error for IdError {}
 
+/// 生成对象 id：前 6 字节编码 `now_ms`（负值按 0 钳制），后 10 字节取 OS 随机数，
+/// 整体编码为 26 位 Crockford base32，形状与 ULID 相同。
+///
+/// # Errors
+///
+/// `getrandom` 失败（系统随机源不可用）时返回 [`IdError`]。
 pub fn new_id(now_ms: i64) -> Result<String, IdError> {
     let mut random = [0u8; 10];
     getrandom::getrandom(&mut random).map_err(|_| IdError)?;

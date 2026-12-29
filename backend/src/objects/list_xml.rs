@@ -7,26 +7,36 @@
 //! 这里同样只取这两个字段，方便把 403 的真实原因带进日志——否则排错时只能看到
 //! 一句「签名失败」。
 
+/// `ListObjectsV2` 一页的解析结果。
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ListPage {
+    /// 本页对象列表，顺序与响应中 `Contents` 的出现顺序一致。
     pub keys: Vec<ListedObject>,
+    /// 服务端是否声明还有下一页（`IsTruncated`）。
     pub is_truncated: bool,
+    /// 下一页的 continuation token；响应缺失或为空串时为 `None`。
     pub next_token: Option<String>,
 }
 
+/// 列举结果中的单个对象。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListedObject {
+    /// 已反转义 XML 实体的完整对象 key。
     pub key: String,
+    /// 对象字节数；`Size` 缺失或无法解析时为 0。
     pub size: i64,
 }
 
+/// OSS 错误响应体 `<Error>` 中抽取的字段。
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct OssErrorBody {
+    /// 错误码（如 `SignatureDoesNotMatch`）；响应缺少 `Code` 时为 `None`。
     pub code: Option<String>,
+    /// 错误说明；响应缺少 `Message` 时为 `None`。
     pub message: Option<String>,
 }
 
-/// 反转义 XML 实体。只处理 OSS 会产生的五个。
+/// 反转义 XML 实体，只处理 OSS 会产生的五个；未知实体与缺少分号的 `&` 原样保留。
 fn unescape(raw: &str) -> String {
     if !raw.contains('&') {
         return raw.to_owned();
@@ -57,7 +67,7 @@ fn unescape(raw: &str) -> String {
     out
 }
 
-/// 取出 `<tag>value</tag>` 的第一个值。
+/// 取出 `<tag>value</tag>` 的第一个值并反转义；标签不存在时返回 `None`。
 fn first_tag(xml: &str, tag: &str) -> Option<String> {
     let open = format!("<{tag}>");
     let close = format!("</{tag}>");
@@ -66,7 +76,7 @@ fn first_tag(xml: &str, tag: &str) -> Option<String> {
     Some(unescape(&xml[start..end]))
 }
 
-/// 取出全部 `<block>…</block>` 片段。
+/// 取出全部 `<block>…</block>` 片段；没有闭合标签的尾部片段被忽略。
 fn blocks<'a>(xml: &'a str, block: &str) -> Vec<&'a str> {
     let open = format!("<{block}>");
     let close = format!("</{block}>");
@@ -83,6 +93,10 @@ fn blocks<'a>(xml: &'a str, block: &str) -> Vec<&'a str> {
     out
 }
 
+/// 解析 `ListObjectsV2` 响应中的对象列表与分页信息。
+///
+/// 输入非法或字段缺失时不报错：`Size` 解析失败记为 0，`IsTruncated` 缺省为 `false`，
+/// 空的 `NextContinuationToken` 视作 `None`；不完整的片段会被丢弃。
 pub fn parse_list(xml: &str) -> ListPage {
     let keys = blocks(xml, "Contents")
         .into_iter()
@@ -108,6 +122,7 @@ pub fn parse_list(xml: &str) -> ListPage {
     }
 }
 
+/// 从 OSS `<Error>` 响应体提取 `Code` 与 `Message`；缺失字段对应 `None`。
 pub fn parse_error(xml: &str) -> OssErrorBody {
     OssErrorBody {
         code: first_tag(xml, "Code"),
@@ -162,9 +177,7 @@ mod tests {
     #[test]
     fn unescapes_the_five_entities() {
         assert_eq!(unescape("a&amp;b&lt;c&gt;d&quot;e&apos;f"), "a&b<c>d\"e'f");
-        // 未知实体原样保留，不吞掉内容。
         assert_eq!(unescape("a&nbsp;b"), "a&nbsp;b");
-        // 没有分号的裸 & 不该丢内容
         assert_eq!(unescape("a & b"), "a & b");
     }
 

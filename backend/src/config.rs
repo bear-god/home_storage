@@ -16,12 +16,19 @@ use serde::{Deserialize, Serialize};
 
 /// 默认配置文件位置（宿主机与容器内的统一约定）。
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/home-storage/config.toml";
+/// 默认监听地址（`server.bind` 的默认值）。
 pub const DEFAULT_BIND: &str = "0.0.0.0:8080";
+/// 默认数据目录；相对路径按进程当前工作目录解析。
 pub const DEFAULT_DATA_DIR: &str = "data";
+/// 默认 tracing 日志过滤表达式（`tracing_subscriber::EnvFilter` 语法）。
 pub const DEFAULT_LOG_LEVEL: &str = "info";
+/// 默认媒体域名：不带 scheme 的裸主机名，用于拼 CDN 签名 URL。
 pub const DEFAULT_MEDIA_HOST: &str = "media-home-storage.beargod.cool";
+/// 默认前端 Origin：不带结尾斜杠，用于 API 的 CORS 白名单。
 pub const DEFAULT_WEB_ORIGIN: &str = "https://hs.beargod.cool";
+/// 默认阿里云 STS endpoint（`[sts]` 未写 `endpoint` 时使用）。
 pub const DEFAULT_STS_ENDPOINT: &str = "https://sts.aliyuncs.com";
+/// 默认 STS AssumeRole 会话名（`[sts]` 未写 `session_name` 时使用）。
 pub const DEFAULT_STS_SESSION_NAME: &str = "home-storage";
 
 /// 只能通过环境变量提供的敏感信息。
@@ -57,12 +64,14 @@ impl Default for ServerFileConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct OssFileConfig {
+    /// OSS 存储桶名（不能为空、不能含空白）。
     pub bucket: String,
     /// 给浏览器直传用的桶域名，形如 `https://<bucket>.oss-<region>.aliyuncs.com`。
     pub endpoint: String,
     /// 标准地域 ID，例如 `cn-chengdu`。
     pub region: String,
-    /// 服务端调用 OSS REST API 的区域级 endpoint；不写时由 `region` 推导。
+    /// 服务端调用 OSS REST API 的区域级 endpoint（形如 `https://oss-cn-chengdu.aliyuncs.com`）；
+    /// 不写时由 `region` 推导为 `https://oss-<region>.aliyuncs.com`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_endpoint: Option<String>,
 }
@@ -71,7 +80,7 @@ pub struct OssFileConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct MediaFileConfig {
-    /// 拼媒体签名 URL 的域名。
+    /// 拼媒体签名 URL 的裸主机名（不带 scheme、路径或空白）。
     pub host: String,
 }
 
@@ -87,7 +96,7 @@ impl Default for MediaFileConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct HttpFileConfig {
-    /// 前端站点 Origin（精确值，不带结尾斜杠），用于 API 的 CORS 白名单。
+    /// 前端站点 Origin（如 `https://hs.beargod.cool`；结尾斜杠会被去掉，不允许带路径），用于 API 的 CORS 白名单。
     pub web_origin: String,
 }
 
@@ -103,9 +112,12 @@ impl Default for HttpFileConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct StsFileConfig {
+    /// 要扮演的 RAM 角色 ARN，形如 `acs:ram::<账号ID>:role/home-storage-uploader`；写了 `[sts]` 段就不能为空。
     pub role_arn: String,
+    /// STS 服务 endpoint；不写时用 [`DEFAULT_STS_ENDPOINT`]。
     #[serde(default = "default_sts_endpoint")]
     pub endpoint: String,
+    /// AssumeRole 会话名；不写时用 [`DEFAULT_STS_SESSION_NAME`]。
     #[serde(default = "default_sts_session_name")]
     pub session_name: String,
 }
@@ -122,13 +134,18 @@ fn default_sts_session_name() -> String {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct FileConfig {
+    /// `[server]` 段；整段缺失时按默认值。
     #[serde(default)]
     pub server: ServerFileConfig,
+    /// `[oss]` 段；必需。
     pub oss: OssFileConfig,
+    /// `[media]` 段；整段缺失时按默认值。
     #[serde(default)]
     pub media: MediaFileConfig,
+    /// `[http]` 段；整段缺失时按默认值。
     #[serde(default)]
     pub http: HttpFileConfig,
+    /// `[sts]` 段；`None` 表示禁用分片上传。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sts: Option<StsFileConfig>,
 }
@@ -172,20 +189,27 @@ web_origin = "https://hs.beargod.cool"
 "#
 }
 
+/// 校验后的 OSS 参数。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OssSettings {
+    /// OSS 存储桶名。
     pub bucket: String,
     /// 形如 `https://media-home-storage.oss-cn-chengdu.aliyuncs.com`——给浏览器直传用。
     pub endpoint: String,
-    /// 区域级地址，服务端调用 OSS REST API 用（path-style）。
+    /// 区域级地址，服务端调用 OSS REST API 时把 bucket 拼到主机名前组成虚拟主机风格 URL。
     pub api_endpoint: String,
+    /// OSS 标准地域 ID，例如 `cn-chengdu`；`api_endpoint` 未配置时由它推导默认值。
     pub region: String,
 }
 
+/// 校验后的 STS 参数；外层 `Option` 为 `None` 表示禁用分片上传。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StsSettings {
+    /// STS 服务 endpoint。
     pub endpoint: String,
+    /// 要扮演的 RAM 角色 ARN。
     pub role_arn: String,
+    /// AssumeRole 会话名。
     pub session_name: String,
 }
 
@@ -193,8 +217,11 @@ pub struct StsSettings {
 /// 免得哪天 `tracing` 一行 `?config` 就把 AccessKey 打进日志。
 #[derive(Clone, PartialEq, Eq)]
 pub struct Secrets {
+    /// OSS AccessKey ID（来源 `HS_OSS_ACCESS_KEY_ID`）；`Debug` 只保留前 4 位。
     pub access_key_id: String,
+    /// OSS AccessKey Secret（来源 `HS_OSS_ACCESS_KEY_SECRET`）；`Debug` 完全遮蔽。
     pub access_key_secret: String,
+    /// CDN Type A 鉴权主密钥（来源 `HS_CDN_AUTH_KEY`）；`Debug` 完全遮蔽。
     pub cdn_auth_key: String,
 }
 
@@ -216,8 +243,11 @@ fn redact(value: &str) -> String {
 /// 可以来自配置文件、也可被命令行覆盖的运行参数。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerSettings {
+    /// 监听地址（文件里写字符串，解析为 `SocketAddr`）。
     pub bind: SocketAddr,
+    /// SQLite 数据库与备份临时快照所在的目录。
     pub data_dir: PathBuf,
+    /// tracing 日志过滤表达式；已通过 `EnvFilter` 校验。
     pub log_level: String,
 }
 
@@ -236,18 +266,26 @@ impl Default for ServerSettings {
 /// 不含密钥的配置（来自配置文件 + 命令行覆盖）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BaseConfig {
+    /// 监听、数据目录与日志设置。
     pub server: ServerSettings,
+    /// OSS 参数。
     pub oss: OssSettings,
+    /// 媒体域名（裸主机名），用于拼 CDN 签名 URL。
     pub media_host: String,
+    /// 前端站点 Origin（精确值，不带结尾斜杠），用于 API 的 CORS 白名单。
     pub web_origin: String,
+    /// `None` 表示禁用分片上传（≤100 MiB 的单请求上传仍可用）。
     pub sts: Option<StsSettings>,
 }
 
 /// 完整运行配置。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppConfig {
+    /// 监听、数据目录与日志设置。
     pub server: ServerSettings,
+    /// OSS 参数。
     pub oss: OssSettings,
+    /// 环境变量里的密钥。
     pub secrets: Secrets,
     /// 媒体域名，用于拼 CDN 签名 URL。
     pub media_host: String,
@@ -260,17 +298,23 @@ pub struct AppConfig {
 /// 命令行对易变运行参数的覆盖。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Overrides {
+    /// 覆盖 `server.bind`；设置后配置文件里的 `server.bind` 不再校验。
     pub bind: Option<SocketAddr>,
+    /// 覆盖 `server.data_dir`；设置后配置文件里的 `server.data_dir` 不再校验。
     pub data_dir: Option<PathBuf>,
+    /// 覆盖 `server.log_level`；覆盖值仍会校验为合法日志过滤表达式。
     pub log_level: Option<String>,
 }
 
+/// 配置校验失败；`problems` 累加一次加载中发现的全部问题，而不是遇错即停。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigError {
+    /// 本次加载发现的全部配置问题；不应为空。
     pub problems: Vec<String>,
 }
 
 impl ConfigError {
+    /// 用单条问题构造；多条问题由加载器直接填 `problems`。
     pub fn new(problem: impl Into<String>) -> Self {
         Self {
             problems: vec![problem.into()],
@@ -299,6 +343,10 @@ pub fn resolve_config_path(explicit: Option<&Path>) -> PathBuf {
 }
 
 /// 读取并校验配置文件（不含密钥），再应用命令行覆盖。
+///
+/// # Errors
+///
+/// 配置文件不可读、TOML 非法或字段校验失败时返回 [`ConfigError`]；字段校验会汇总全部问题。
 pub fn load_base_config(path: &Path, overrides: &Overrides) -> Result<BaseConfig, ConfigError> {
     let text = std::fs::read_to_string(path).map_err(|error| {
         ConfigError::new(format!(
@@ -318,6 +366,11 @@ pub fn load_base_config(path: &Path, overrides: &Overrides) -> Result<BaseConfig
 /// 读取完整配置：配置文件 + 命令行覆盖 + 环境变量里的密钥。
 ///
 /// 配置文件问题与环境变量问题会一起报告。
+///
+/// # Errors
+///
+/// 配置文件不可读、TOML 非法、字段校验失败，或任一必需环境变量缺失/为空白时返回 [`ConfigError`]，
+/// 且一次性列出全部问题。
 pub fn load_app_config(path: &Path, overrides: &Overrides) -> Result<AppConfig, ConfigError> {
     let base = load_base_config(path, overrides);
     let secrets = secrets_from_env();
@@ -360,6 +413,10 @@ pub fn load_app_config(path: &Path, overrides: &Overrides) -> Result<AppConfig, 
 }
 
 /// 从环境变量读取敏感信息。缺失项一次性全部报出来。
+///
+/// # Errors
+///
+/// 任一必需环境变量缺失或 `trim` 后为空时返回 [`ConfigError`]，消息中列出全部缺失变量名。
 pub fn secrets_from_env() -> Result<Secrets, ConfigError> {
     secrets_from(|name| std::env::var(name).ok())
 }

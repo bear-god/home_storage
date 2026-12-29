@@ -19,6 +19,7 @@ const CDN_TTL_MS: i64 = 12 * 60 * 60 * 1000;
 const DEFAULT_LIMIT: i64 = 50;
 const MAX_LIMIT: i64 = 200;
 
+/// 文件相关路由：时间线/回收站列表、详情、软删除、批量软删除、恢复、彻底删除与统计。
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/files", get(list_files))
@@ -29,15 +30,21 @@ pub fn routes() -> Router<AppState> {
         .route("/api/stats", get(stats))
 }
 
+/// `/api/files` 的查询参数。
 #[derive(Debug, Deserialize)]
 pub struct ListParams {
+    /// 上一页响应里的 `next_cursor`，原样带回；回收站视图忽略此参数。
     pub cursor: Option<String>,
+    /// 每页条数，缺省 50，钳制到 `1..=200`。
     pub limit: Option<i64>,
-    /// 传 `1` 表示看回收站。
+    /// 非 0 表示列出回收站；缺省或 0 为正常时间线。
     pub deleted: Option<i64>,
 }
 
-/// 给一个对象签发 CDN 访问链接（#3 的 Type A）。
+/// 给一个对象签发 CDN 访问链接（Type A 鉴权，#3）。
+///
+/// 返回 `(url, expires_at_ms)`；过期时间固定为 `now_ms + CDN_TTL_MS`。
+/// 系统随机源失败时返回 `None`。
 fn signed_url(state: &AppState, object_key: &str, now_ms: i64) -> Option<(String, i64)> {
     let mut random = [0u8; 16];
     getrandom::getrandom(&mut random).ok()?;
@@ -116,6 +123,16 @@ async fn build_items(
         .collect())
 }
 
+/// 列出时间线或回收站，返回 `{ items, next_cursor }`。
+///
+/// 只有正常时间线提供游标分页：一页取满时 `next_cursor` 指向本页最后一条，否则为 `null`。
+/// 回收站按删除时间倒序取前 `limit` 条，不接收也不返回游标。
+/// 每条 item 的媒体 URL 在响应时现场签发，有效期见 `CDN_TTL_MS`。
+///
+/// # Errors
+///
+/// 未登录返回 401 `unauthenticated`；`cursor` 无法解码返回 400 `invalid_cursor`；
+/// 数据库查询失败返回 500 `internal`。
 pub async fn list_files(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -156,6 +173,14 @@ pub async fn list_files(
     })))
 }
 
+/// 返回单个文件的详情，字段形状与时间线条目一致。
+///
+/// 状态不是 `active` 的记录（如 `pending`、`aborted` 上传意图）按 404 处理，不暴露其存在。
+///
+/// # Errors
+///
+/// 未登录返回 401 `unauthenticated`；文件不存在或状态不是 `active` 时返回 404 `not_found`；
+/// 数据库查询失败返回 500 `internal`。
 pub async fn file_detail(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -180,6 +205,14 @@ pub async fn file_detail(
     Ok(Json(item_json(&state, &item, &entries, clock::now_ms())))
 }
 
+/// 软删除一个文件：只写 `deleted_at`，对象保留到保留期结束。
+///
+/// 重复删除同一个 id 返回 404，不会覆盖原来的删除时间。
+///
+/// # Errors
+///
+/// 未登录返回 401 `unauthenticated`；记录不存在、不是 `active` 或已软删时返回
+/// 404 `not_found`；数据库更新失败返回 500 `internal`。
 pub async fn delete_file(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -193,11 +226,20 @@ pub async fn delete_file(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// 批量删除请求体。
 #[derive(Debug, Deserialize)]
 pub struct BatchBody {
+    /// 要软删除的文件 id 列表；不存在或已删除的 id 不会让请求失败，而是进入响应里的 `failed`。
     pub ids: Vec<String>,
 }
 
+/// 批量软删除，返回 `{ deleted, failed }`：`deleted` 是成功条数，`failed` 是未能删除的 id 列表。
+///
+/// 逐条更新而非事务：若中途数据库出错则直接返回 500，之前已删除的条目保持软删状态。
+///
+/// # Errors
+///
+/// 未登录返回 401 `unauthenticated`；数据库操作失败返回 500 `internal`。
 pub async fn batch_delete(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -217,6 +259,14 @@ pub async fn batch_delete(
     Ok(Json(json!({ "deleted": deleted, "failed": failed })))
 }
 
+/// 从回收站恢复文件：清空 `deleted_at`，返回 `{ id, deleted_at: null }`。
+///
+/// 对象在软删后仍留在桶里，所以恢复后立即可见。
+///
+/// # Errors
+///
+/// 未登录返回 401 `unauthenticated`；记录不存在或本来未软删时返回 404 `not_found`；
+/// 数据库更新失败返回 500 `internal`。
 pub async fn restore_file(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -229,6 +279,15 @@ pub async fn restore_file(
     Ok(Json(json!({ "id": id, "deleted_at": Value::Null })))
 }
 
+/// 彻底删除文件（仅管理员）：依次删除缩略图对象、主对象与数据库行。
+///
+/// 对象删除失败会被忽略（`let _ = ...`），仍会删掉数据库行并返回 204，因此存储里可能
+/// 留下孤儿对象。缩略图行由外键级联随文件行一起删除。
+///
+/// # Errors
+///
+/// 未登录返回 401 `unauthenticated`；非管理员返回 403 `forbidden`；文件不存在返回
+/// 404 `not_found`；查询或删除数据库行失败返回 500 `internal`。
 pub async fn purge_file(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -253,6 +312,13 @@ pub async fn purge_file(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// 共享空间统计：返回成员数、可见文件数与字节数、回收站文件数与字节数。
+///
+/// 成员数含已禁用成员；各项来自多条独立查询，不保证跨字段快照一致。
+///
+/// # Errors
+///
+/// 未登录返回 401 `unauthenticated`；数据库查询失败返回 500 `internal`。
 pub async fn stats(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -392,9 +458,7 @@ mod tests {
     #[tokio::test]
     async fn timeline_orders_by_taken_at_then_created_at() {
         let ctx = setup().await;
-        // 后上传、但拍摄更早：应当排在后面。
         insert_file(&ctx, "uploaded-later-shot-earlier", 2_000, Some(500)).await;
-        // 先上传、但拍摄更晚：应当排在前面。
         insert_file(&ctx, "uploaded-earlier-shot-later", 1_000, Some(1_500)).await;
 
         let (_, body) = get(&ctx, "/api/files").await;

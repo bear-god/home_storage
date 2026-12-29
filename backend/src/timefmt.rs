@@ -4,7 +4,7 @@
 //! 为了这两个用途引一个日期库不值当，所以这里手写「儒略日 → 年月日」的换算
 //! （Howard Hinnant 的 `civil_from_days` 算法），并用已知时间点验证。
 
-/// 把毫秒时间戳拆成 UTC 的年月日时分秒。
+/// 把毫秒时间戳拆成 UTC 的 `(年, 月, 日, 时, 分, 秒, 毫秒)`。
 pub fn split(ms: i64) -> (i64, u32, u32, u32, u32, u32, u32) {
     let days = ms.div_euclid(86_400_000);
     let rem = ms.rem_euclid(86_400_000);

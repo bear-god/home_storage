@@ -13,20 +13,31 @@ use sha1::Sha1;
 
 use crate::objects::StoreError;
 
+/// 一次 `AssumeRole` 得到的临时访问凭证。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StsCredentials {
+    /// 临时 AccessKeyId。
     pub access_key_id: String,
+    /// 临时 AccessKeySecret，仅对本次会话有效。
     pub access_key_secret: String,
+    /// 会话安全令牌，与临时 AccessKey 配对使用。
     pub security_token: String,
+    /// 过期时间，Unix 毫秒时间戳。
     pub expires_at_ms: i64,
 }
 
+/// 为浏览器直传 OSS 申请临时凭证的抽象；测试与本地开发可用假实现。
 #[async_trait]
 pub trait StsProvider: Send + Sync {
-    /// 为某个对象 key 前缀申请临时凭证。
+    /// 为某个对象 key 申请临时凭证。
     ///
-    /// `key_prefix` 必须落在会话策略允许的范围里（`originals/*` 或 `thumbs/*`），
-    /// 实现方不应接受任意前缀。
+    /// `key_prefix` 由调用方传入单个对象的完整 key（如 `originals/2026/12/<id>`），
+    /// 应落在 `originals/*` 或 `thumbs/*` 范围内；实现不得把它放宽成任意前缀授权。
+    /// `ttl_seconds` 为期望有效期（秒）。
+    ///
+    /// # Errors
+    ///
+    /// 网络失败、签名失败或 STS 返回错误时返回 [`StoreError`]。
     async fn assume_role(
         &self,
         key_prefix: &str,
@@ -104,6 +115,11 @@ fn session_policy(bucket: &str, key: &str) -> String {
 }
 
 impl AliyunStsProvider {
+    /// 创建阿里云 STS 客户端；每次请求超时固定为 15 秒。
+    ///
+    /// # Errors
+    ///
+    /// 无法构建 HTTP 客户端（如 TLS 初始化失败）时返回 [`StoreError`]。
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         endpoint: impl Into<String>,

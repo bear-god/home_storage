@@ -1,8 +1,9 @@
 //! 数据库连接与迁移。
 //!
-//! 两个 PRAGMA 是**连接级**的，不能写进迁移文件：
+//! 三个 PRAGMA 是**连接级**的，不能写进迁移文件：
 //! - `foreign_keys` 默认关闭，不设的话外键约束形同虚设；
-//! - `journal_mode = WAL` 是让「写的时候还能读」成立的前提（#8）。
+//! - `journal_mode = WAL` 是让「写的时候还能读」成立的前提（#8）；
+//! - `busy_timeout` 设为 5 秒，并发写时等锁而不是立刻报 busy。
 
 use std::path::Path;
 use std::str::FromStr;
@@ -32,6 +33,10 @@ async fn pool_from(
 }
 
 /// 打开一个连接池，并在每条连接上设好 PRAGMA。
+///
+/// # Errors
+///
+/// SQLite 打开连接或设置 PRAGMA 失败时返回 `sqlx::Error`。
 pub async fn connect(url: &str) -> Result<SqlitePool, sqlx::Error> {
     connect_with(url, DEFAULT_MAX_CONNECTIONS).await
 }
@@ -40,6 +45,10 @@ pub async fn connect(url: &str) -> Result<SqlitePool, sqlx::Error> {
 ///
 /// 内存库必须用 `1`：每个连接会各自打开一个**独立的**内存数据库，
 /// 多连接时会看到「迁移跑过了但表不存在」这种假象。
+///
+/// # Errors
+///
+/// URL 无法解析或打开连接失败时返回 `sqlx::Error`。
 pub async fn connect_with(url: &str, max_connections: u32) -> Result<SqlitePool, sqlx::Error> {
     let options = with_pragmas(SqliteConnectOptions::from_str(url)?);
     pool_from(options, max_connections).await
@@ -48,6 +57,10 @@ pub async fn connect_with(url: &str, max_connections: u32) -> Result<SqlitePool,
 /// 按文件路径打开，文件不存在则创建。
 ///
 /// 不用 URL 拼路径，是为了绕开 Windows 盘符与反斜杠在 `sqlite://` 里的转义问题。
+///
+/// # Errors
+///
+/// 创建/打开数据库文件或设置 PRAGMA 失败时返回 `sqlx::Error`。
 pub async fn connect_file(path: &Path, max_connections: u32) -> Result<SqlitePool, sqlx::Error> {
     let options = with_pragmas(
         SqliteConnectOptions::new()
@@ -58,6 +71,10 @@ pub async fn connect_file(path: &Path, max_connections: u32) -> Result<SqlitePoo
 }
 
 /// 执行 `migrations/` 下的迁移。幂等：已应用的会被跳过。
+///
+/// # Errors
+///
+/// 迁移失败（SQL 错误、校验和不匹配或数据库不可写）时返回 `sqlx::migrate::MigrateError`。
 pub async fn migrate(pool: &SqlitePool) -> Result<(), sqlx::migrate::MigrateError> {
     sqlx::migrate!("./migrations").run(pool).await
 }
@@ -123,7 +140,6 @@ mod tests {
         let pool = memory_pool().await;
         migrate(&pool).await.expect("run migrations");
 
-        // thumbs.file_id 指向不存在的文件，必须被外键挡住。
         let err = sqlx::query(
             "INSERT INTO thumbs (file_id, variant, object_key, format, status)
              VALUES ('nope', '320', 'thumbs/x/320.webp', 'webp', 'present')",

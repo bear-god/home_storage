@@ -8,20 +8,31 @@ use sqlx::{Row, SqlitePool};
 
 use crate::auth::session_rules;
 
+/// 成员记录（`members` 表的一行）。带 `password_hash`，不能直接序列化返回给前端。
 #[derive(Debug, Clone)]
 pub struct Member {
+    /// 成员 id（主键），被 `files.uploaded_by` 与 `sessions.member_id` 引用。
     pub id: String,
+    /// 登录名；表定义 `COLLATE NOCASE`，唯一性大小写不敏感。
     pub username: String,
+    /// 口令哈希，永不返回给客户端。
     pub password_hash: String,
+    /// 是否管理员；管理接口据此授权。
     pub is_admin: bool,
+    /// 禁用时间（毫秒 epoch）；`None` 表示可正常登录。
     pub disabled_at: Option<i64>,
 }
 
+/// 服务端会话记录（`sessions` 表的一行）。`id` 是 token 的 sha256，不是明文 token。
 #[derive(Debug, Clone)]
 pub struct SessionRow {
+    /// token 的 sha256，主键。
     pub id: String,
+    /// 所属成员 id。
     pub member_id: String,
+    /// 最近一次使用时间（毫秒 epoch），滑动续期时推进。
     pub last_seen_at: i64,
+    /// 过期时间（毫秒 epoch）；查询有效会话时要求它严格大于当前时间。
     pub expires_at: i64,
 }
 
@@ -35,6 +46,11 @@ fn member_from_row(row: &SqliteRow) -> Member {
     }
 }
 
+/// 按登录名查成员；用户名在库里以 `COLLATE NOCASE` 唯一，因此大小写不敏感。
+///
+/// # Errors
+///
+/// 数据库查询失败时返回 `sqlx::Error`。
 pub async fn find_member_by_username(
     pool: &SqlitePool,
     username: &str,
@@ -49,6 +65,11 @@ pub async fn find_member_by_username(
     Ok(row.as_ref().map(member_from_row))
 }
 
+/// 按成员 id 查成员。
+///
+/// # Errors
+///
+/// 数据库查询失败时返回 `sqlx::Error`。
 pub async fn find_member_by_id(pool: &SqlitePool, id: &str) -> Result<Option<Member>, sqlx::Error> {
     let row = sqlx::query(
         "SELECT id, username, password_hash, is_admin, disabled_at
@@ -60,12 +81,22 @@ pub async fn find_member_by_id(pool: &SqlitePool, id: &str) -> Result<Option<Mem
     Ok(row.as_ref().map(member_from_row))
 }
 
+/// 统计成员总数（含已禁用成员），用于判断是否已初始化首个管理员。
+///
+/// # Errors
+///
+/// 数据库查询失败时返回 `sqlx::Error`。
 pub async fn count_members(pool: &SqlitePool) -> Result<i64, sqlx::Error> {
     sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM members")
         .fetch_one(pool)
         .await
 }
 
+/// 查成员登录名，用于上传者展示。成员不存在时返回 `Ok(None)`。
+///
+/// # Errors
+///
+/// 数据库查询失败时返回 `sqlx::Error`。
 pub async fn member_username(pool: &SqlitePool, id: &str) -> Result<Option<String>, sqlx::Error> {
     sqlx::query_scalar::<_, String>("SELECT username FROM members WHERE id = ?")
         .bind(id)
@@ -73,6 +104,11 @@ pub async fn member_username(pool: &SqlitePool, id: &str) -> Result<Option<Strin
         .await
 }
 
+/// 新建成员；用户名重复（大小写不敏感）或成员 id 冲突由数据库约束拒绝。
+///
+/// # Errors
+///
+/// 用户名已存在、主键冲突或数据库写入失败时返回 `sqlx::Error`。
 pub async fn create_member(
     pool: &SqlitePool,
     id: &str,
@@ -95,7 +131,11 @@ pub async fn create_member(
     Ok(())
 }
 
-/// `id` 传入的是 token 的 sha256（调用方负责），库里不存明文 token。
+/// `id_hash` 写入数据库列 `id`，值是 token 的 sha256（调用方负责哈希），库里不存明文 token。
+///
+/// # Errors
+///
+/// 成员不存在（外键约束）、`id_hash` 冲突或数据库写入失败时返回 `sqlx::Error`。
 pub async fn create_session(
     pool: &SqlitePool,
     id_hash: &str,
@@ -118,6 +158,11 @@ pub async fn create_session(
     Ok(())
 }
 
+/// 查仍有效的会话：必须未撤销且 `expires_at` 严格大于 `now_ms`。
+///
+/// # Errors
+///
+/// 数据库查询失败时返回 `sqlx::Error`。
 pub async fn find_active_session(
     pool: &SqlitePool,
     id_hash: &str,
@@ -142,6 +187,12 @@ pub async fn find_active_session(
 }
 
 /// 滑动续期：同时推进 `last_seen_at` 与 `expires_at`。
+///
+/// 不校验会话是否已撤销或过期，调用方应先用 [`find_active_session`] 确认。
+///
+/// # Errors
+///
+/// 数据库更新失败时返回 `sqlx::Error`。
 pub async fn touch_session(pool: &SqlitePool, id: &str, now_ms: i64) -> Result<(), sqlx::Error> {
     sqlx::query("UPDATE sessions SET last_seen_at = ?, expires_at = ? WHERE id = ?")
         .bind(now_ms)
@@ -152,6 +203,11 @@ pub async fn touch_session(pool: &SqlitePool, id: &str, now_ms: i64) -> Result<(
     Ok(())
 }
 
+/// 撤销单个会话。幂等：对已撤销的会话再次调用不报错，也不会覆盖原来的 `revoked_at`。
+///
+/// # Errors
+///
+/// 数据库更新失败时返回 `sqlx::Error`。
 pub async fn revoke_session(pool: &SqlitePool, id: &str, now_ms: i64) -> Result<(), sqlx::Error> {
     sqlx::query("UPDATE sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL")
         .bind(now_ms)
@@ -165,20 +221,36 @@ pub async fn revoke_session(pool: &SqlitePool, id: &str, now_ms: i64) -> Result<
 // 上传意图 / 文件
 // ---------------------------------------------------------------------------
 
+/// 一条上传意图 / 文件记录（`files` 表的一行）。
+///
+/// 对象是否已经落桶不改变这条记录的身份；`status` 区分上传意图与文件两个阶段。
 #[derive(Debug, Clone)]
 pub struct FileRow {
+    /// 文件 id（26 位 Crockford base32）；时间线在同一排序时间戳内按它倒序。
     pub id: String,
+    /// 对象存储 key，全表唯一。
     pub object_key: String,
+    /// 客户端上传时的原始文件名，仅用于展示。
     pub original_name: String,
+    /// MIME 类型；`pending` 阶段已通过 [`crate::media::ALLOWED_TYPES`] 白名单校验。
     pub content_type: String,
+    /// 字节数；`pending` 时是客户端申报值，[`mark_active`] 复核后覆盖为实测大小。
     pub size_bytes: i64,
+    /// 状态字符串，取值见 [`crate::domain::Status`]。
     pub status: String,
+    /// 上传者成员 id，对应 `members.id`。
     pub uploaded_by: String,
+    /// 创建时间（毫秒 epoch）。
     pub created_at: i64,
+    /// 软删除时间（毫秒 epoch）；`None` 表示未删除。
     pub deleted_at: Option<i64>,
+    /// 客户端上报的宽度（像素），不可信，仅展示用。
     pub width: Option<i64>,
+    /// 客户端上报的高度（像素），不可信，仅展示用。
     pub height: Option<i64>,
+    /// 客户端上报的时长（毫秒），不可信，仅展示用。
     pub duration_ms: Option<i64>,
+    /// 客户端上报的拍摄时间（毫秒 epoch，写入前经 [`crate::media::clamp_taken_at`] 钳制）。
     pub taken_at: Option<i64>,
 }
 
@@ -211,15 +283,27 @@ const FILE_COLUMNS: &str = "f.id, f.object_key, f.original_name, f.content_type,
 
 /// 新建上传意图的参数。用结构体而不是长参数列表，避免调用处把顺序写错。
 pub struct NewUpload<'a> {
+    /// 记录 id（`files.id`）。
     pub id: &'a str,
+    /// 对象存储 key，上传完成后对象写入这个 key。
     pub object_key: &'a str,
+    /// 客户端上传时的原始文件名，仅展示用。
     pub original_name: &'a str,
+    /// 已通过白名单校验的 MIME 类型。
     pub content_type: &'a str,
+    /// 客户端申报的字节数；复核时会被实测大小覆盖。
     pub size_bytes: i64,
+    /// 上传者成员 id。
     pub uploaded_by: &'a str,
+    /// 创建时间（毫秒 epoch），也是过期清理计时的起点。
     pub now_ms: i64,
 }
 
+/// 写入一条 `pending` 状态的上传意图。
+///
+/// # Errors
+///
+/// `id` 或 `object_key` 冲突、`uploaded_by` 不存在（外键约束）或数据库写入失败时返回 `sqlx::Error`。
 pub async fn create_upload(pool: &SqlitePool, upload: NewUpload<'_>) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO files (id, object_key, original_name, content_type, size_bytes,
@@ -238,6 +322,11 @@ pub async fn create_upload(pool: &SqlitePool, upload: NewUpload<'_>) -> Result<(
     Ok(())
 }
 
+/// 按 id 查文件 / 上传意图记录，不区分状态。
+///
+/// # Errors
+///
+/// 数据库查询失败时返回 `sqlx::Error`。
 pub async fn find_file(pool: &SqlitePool, id: &str) -> Result<Option<FileRow>, sqlx::Error> {
     let sql = format!("SELECT {FILE_COLUMNS} FROM files f WHERE f.id = ?");
     let row = sqlx::query(&sql).bind(id).fetch_optional(pool).await?;
@@ -248,22 +337,33 @@ pub async fn find_file(pool: &SqlitePool, id: &str) -> Result<Option<FileRow>, s
 // 时间线 / 回收站
 // ---------------------------------------------------------------------------
 
+/// 时间线 / 回收站列表项：文件记录加上传者登录名。
 #[derive(Debug, Clone)]
 pub struct TimelineItem {
+    /// 文件 / 上传意图记录。
     pub file: FileRow,
+    /// 上传者登录名，来自 `members.username` 的连接结果。
     pub uploader: String,
 }
 
+/// 一条缩略图记录（`thumbs` 表的一行）。
 #[derive(Debug, Clone)]
 pub struct ThumbRow {
+    /// 缩略图档位：`320`、`1280` 或视频封面 `cover`。
     pub variant: String,
+    /// 缩略图对象在桶里的 key。
     pub object_key: String,
+    /// 生成状态：`present`、`missing` 或 `failed`。
     pub status: String,
 }
 
 /// 时间线：只扫可见行，按 `COALESCE(taken_at, created_at)` 倒序（#8）。
 ///
 /// 游标是 `(sort_ts, id)` 行值比较——只带时间戳会在同一毫秒的多张照片上漏行。
+///
+/// # Errors
+///
+/// 数据库查询失败时返回 `sqlx::Error`。
 pub async fn timeline(
     pool: &SqlitePool,
     cursor: Option<(i64, String)>,
@@ -296,6 +396,10 @@ pub async fn timeline(
 /// 回收站：同样只扫 `active` 行，但要求已经软删。
 ///
 /// 回收站不提供游标：家庭量级下它的条目远少于时间线，按删除时间倒序取前 N 条足够。
+///
+/// # Errors
+///
+/// 数据库查询失败时返回 `sqlx::Error`。
 pub async fn trash(pool: &SqlitePool, limit: i64) -> Result<Vec<TimelineItem>, sqlx::Error> {
     let sql = format!(
         "SELECT {FILE_COLUMNS}, m.username AS uploader
@@ -313,6 +417,13 @@ pub async fn trash(pool: &SqlitePool, limit: i64) -> Result<Vec<TimelineItem>, s
         .collect())
 }
 
+/// 软删除一个 `active` 且未删除的文件：只写 `deleted_at`，对象保留到保留期结束。
+///
+/// 返回 `false` 表示记录不存在、不是 `active` 或已经软删（重复删除不覆盖原时间）。
+///
+/// # Errors
+///
+/// 数据库更新失败时返回 `sqlx::Error`。
 pub async fn soft_delete(pool: &SqlitePool, id: &str, now_ms: i64) -> Result<bool, sqlx::Error> {
     let result = sqlx::query(
         "UPDATE files SET deleted_at = ?
@@ -325,6 +436,13 @@ pub async fn soft_delete(pool: &SqlitePool, id: &str, now_ms: i64) -> Result<boo
     Ok(result.rows_affected() > 0)
 }
 
+/// 恢复已软删的记录：清空 `deleted_at`，对象仍在桶里，所以恢复后立即可见。
+///
+/// 返回 `false` 表示记录不存在或本来就没有软删。
+///
+/// # Errors
+///
+/// 数据库更新失败时返回 `sqlx::Error`。
 pub async fn restore_file(pool: &SqlitePool, id: &str) -> Result<bool, sqlx::Error> {
     let result =
         sqlx::query("UPDATE files SET deleted_at = NULL WHERE id = ? AND deleted_at IS NOT NULL")
@@ -335,6 +453,12 @@ pub async fn restore_file(pool: &SqlitePool, id: &str) -> Result<bool, sqlx::Err
 }
 
 /// 物理删除一行。缩略图行由外键 `ON DELETE CASCADE` 带走。
+///
+/// 只删数据库行，不删对象存储里的对象——调用方必须先删对象。
+///
+/// # Errors
+///
+/// 数据库删除失败时返回 `sqlx::Error`。
 pub async fn delete_file_row(pool: &SqlitePool, id: &str) -> Result<bool, sqlx::Error> {
     let result = sqlx::query("DELETE FROM files WHERE id = ?")
         .bind(id)
@@ -343,6 +467,11 @@ pub async fn delete_file_row(pool: &SqlitePool, id: &str) -> Result<bool, sqlx::
     Ok(result.rows_affected() > 0)
 }
 
+/// 批量查若干文件的缩略图，按 `file_id` 分组返回；输入为空时不查库直接返回空表。
+///
+/// # Errors
+///
+/// 数据库查询失败时返回 `sqlx::Error`。
 pub async fn thumbs_for(
     pool: &SqlitePool,
     file_ids: &[String],
@@ -372,15 +501,27 @@ pub async fn thumbs_for(
     Ok(map)
 }
 
+/// 共享空间统计。`files` / `total_bytes` 只算可见文件（`active` 且未软删），
+/// `trashed_*` 只算回收站里的（`active` 且已软删）。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Stats {
+    /// 成员总数，含已禁用成员。
     pub members: i64,
+    /// 可见文件数。
     pub files: i64,
+    /// 可见文件总字节数。
     pub total_bytes: i64,
+    /// 回收站里的文件数。
     pub trashed_files: i64,
+    /// 回收站里的文件总字节数。
     pub trashed_bytes: i64,
 }
 
+/// 读取 [`Stats`]。三条查询不在同一事务里，只用于展示，不保证跨查询快照一致。
+///
+/// # Errors
+///
+/// 任一数据库查询失败时返回 `sqlx::Error`。
 pub async fn stats(pool: &SqlitePool) -> Result<Stats, sqlx::Error> {
     let members = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM members")
         .fetch_one(pool)
@@ -411,6 +552,10 @@ pub async fn stats(pool: &SqlitePool) -> Result<Stats, sqlx::Error> {
 // ---------------------------------------------------------------------------
 
 /// 超过时限仍未 `active` 的 intent（#11 路径 A）。
+///
+/// # Errors
+///
+/// 数据库查询失败时返回 `sqlx::Error`。
 pub async fn stale_uploads(pool: &SqlitePool, cutoff_ms: i64) -> Result<Vec<FileRow>, sqlx::Error> {
     let sql = format!(
         "SELECT {FILE_COLUMNS} FROM files f
@@ -421,6 +566,12 @@ pub async fn stale_uploads(pool: &SqlitePool, cutoff_ms: i64) -> Result<Vec<File
 }
 
 /// 软删到期、该物理删除的记录（#11 路径 F）。
+///
+/// 返回 `deleted_at` 不晚于 `cutoff_ms`（含等于）的记录。
+///
+/// # Errors
+///
+/// 数据库查询失败时返回 `sqlx::Error`。
 pub async fn deleted_before(
     pool: &SqlitePool,
     cutoff_ms: i64,
@@ -434,6 +585,10 @@ pub async fn deleted_before(
 }
 
 /// 所有 `active` 记录，用于对账。
+///
+/// # Errors
+///
+/// 数据库查询失败时返回 `sqlx::Error`。
 pub async fn active_files(pool: &SqlitePool) -> Result<Vec<FileRow>, sqlx::Error> {
     let sql = format!("SELECT {FILE_COLUMNS} FROM files f WHERE f.status = 'active'");
     let rows = sqlx::query(&sql).fetch_all(pool).await?;
@@ -443,13 +598,24 @@ pub async fn active_files(pool: &SqlitePool) -> Result<Vec<FileRow>, sqlx::Error
 /// 展示用的元数据。全部来自客户端，不可信，只影响排版（#8）。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DisplayMeta {
+    /// 客户端上报的宽度（像素）。
     pub width: Option<i64>,
+    /// 客户端上报的高度（像素）。
     pub height: Option<i64>,
+    /// 客户端上报的时长（毫秒）。
     pub duration_ms: Option<i64>,
+    /// 钳制后的拍摄时间（毫秒 epoch）；`None` 时时间线退回 `created_at`。
     pub taken_at: Option<i64>,
 }
 
 /// 把记录推到 `active`。**只有复核通过的调用方才能走到这里**（#8 的信任边界）。
+///
+/// 把 `size_bytes` 更新为复核后的 `verified_size`，并写入展示元数据与复核时间；
+/// 只对 `pending` / `completed` 生效，其它状态静默不更新。
+///
+/// # Errors
+///
+/// 数据库更新失败时返回 `sqlx::Error`。
 pub async fn mark_active(
     pool: &SqlitePool,
     id: &str,
@@ -479,6 +645,11 @@ pub async fn mark_active(
     Ok(())
 }
 
+/// 把未完成的上传意图标为 `aborted`；只对 `pending` / `completed` 生效，其它状态静默不更新。
+///
+/// # Errors
+///
+/// 数据库更新失败时返回 `sqlx::Error`。
 pub async fn mark_aborted(pool: &SqlitePool, id: &str) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE files SET status = 'aborted' WHERE id = ? AND status IN ('pending', 'completed')",
@@ -489,6 +660,11 @@ pub async fn mark_aborted(pool: &SqlitePool, id: &str) -> Result<(), sqlx::Error
     Ok(())
 }
 
+/// 写入或覆盖缩略图记录，以 `(file_id, variant)` 为唯一键。
+///
+/// # Errors
+///
+/// 文件不存在（外键约束）、档位/格式/状态取值非法（CHECK 约束）或数据库写入失败时返回 `sqlx::Error`。
 pub async fn upsert_thumb(
     pool: &SqlitePool,
     file_id: &str,
@@ -519,6 +695,13 @@ pub async fn upsert_thumb(
 // 成员管理（#25）
 // ---------------------------------------------------------------------------
 
+/// 列出全部成员（含已禁用），按 `created_at`、`id` 升序。
+///
+/// 返回的 [`Member`] 带 `password_hash`，调用方必须显式挑字段再序列化。
+///
+/// # Errors
+///
+/// 数据库查询失败时返回 `sqlx::Error`。
 pub async fn list_members(pool: &SqlitePool) -> Result<Vec<Member>, sqlx::Error> {
     let rows = sqlx::query(
         "SELECT id, username, password_hash, is_admin, disabled_at
@@ -530,6 +713,10 @@ pub async fn list_members(pool: &SqlitePool) -> Result<Vec<Member>, sqlx::Error>
 }
 
 /// 还能登录的管理员数量。用来挡住「把最后一个管理员禁用掉」。
+///
+/// # Errors
+///
+/// 数据库查询失败时返回 `sqlx::Error`。
 pub async fn count_active_admins(pool: &SqlitePool) -> Result<i64, sqlx::Error> {
     sqlx::query_scalar::<_, i64>(
         "SELECT COUNT(*) FROM members WHERE is_admin = 1 AND disabled_at IS NULL",
@@ -538,6 +725,13 @@ pub async fn count_active_admins(pool: &SqlitePool) -> Result<i64, sqlx::Error> 
     .await
 }
 
+/// 启用或禁用成员：`disabled` 为真写入 `disabled_at = now_ms`，否则清空。
+///
+/// 返回 `false` 表示成员不存在。是否允许禁用最后一个管理员由调用方用 [`count_active_admins`] 把关。
+///
+/// # Errors
+///
+/// 数据库更新失败时返回 `sqlx::Error`。
 pub async fn set_member_disabled(
     pool: &SqlitePool,
     id: &str,
@@ -552,6 +746,13 @@ pub async fn set_member_disabled(
     Ok(result.rows_affected() > 0)
 }
 
+/// 更新成员口令哈希，返回 `false` 表示成员不存在。
+///
+/// 改密后撤销旧会话由调用方调用 [`revoke_member_sessions`] 完成，这里不做。
+///
+/// # Errors
+///
+/// 数据库更新失败时返回 `sqlx::Error`。
 pub async fn update_member_password(
     pool: &SqlitePool,
     id: &str,
@@ -566,6 +767,12 @@ pub async fn update_member_password(
 }
 
 /// 撤销某个成员的全部会话。`except` 用于「改密后保留当前这条」。
+///
+/// 返回被撤销的会话条数；已撤销的会话不会重复计数。
+///
+/// # Errors
+///
+/// 数据库更新失败时返回 `sqlx::Error`。
 pub async fn revoke_member_sessions(
     pool: &SqlitePool,
     member_id: &str,
@@ -649,7 +856,6 @@ mod tests {
         let found = find_active_session(&pool, "h1", 2_000).await.unwrap();
         assert!(found.is_some());
 
-        // 越过 30 天就查不到
         let expired_at = session_rules::next_expiry(1_000);
         assert!(find_active_session(&pool, "h1", expired_at)
             .await
