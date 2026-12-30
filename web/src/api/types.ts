@@ -8,10 +8,12 @@
  * 这里的字段与 `backend/src/api/*.rs` 的 JSON 响应逐一对应。
  */
 
+export type Role = 'root' | 'admin' | 'user'
+
 export interface Member {
   id: string
   username: string
-  is_admin: boolean
+  role: Role
 }
 
 export interface MemberInfo extends Member {

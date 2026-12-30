@@ -31,6 +31,9 @@ describe('userMessage', () => {
     expect(userMessage(new ApiError(401, 'unauthenticated', 'login required'))).toBe(
       '登录已过期，请重新登录',
     )
+    expect(userMessage(new ApiError(400, 'invalid_role', 'invalid role'))).toBe(
+      '角色设置不正确，请选择管理员或家人',
+    )
   })
 
   it('后端错误码全部有中文映射', () => {
@@ -45,7 +48,7 @@ describe('userMessage', () => {
       'invalid_username',
       'weak_password',
       'username_taken',
-      'last_admin',
+      'invalid_role',
       'content_type_not_allowed',
       'size_exceeded',
       'invalid_variant',

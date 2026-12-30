@@ -3,6 +3,7 @@ import {
   ApiError,
   apiFetch,
   buildUrl,
+  createMember,
   listFiles,
   login,
   parseApiError,
@@ -157,11 +158,32 @@ describe('接口封装', () => {
 
   it('updateMember 用 PATCH 并对 id 做 URL 编码', async () => {
     const calls = mockFetch(() =>
-      jsonResponse({ id: 'a/b', username: 'kid', is_admin: false, disabled: true }),
+      jsonResponse({ id: 'a/b', username: 'kid', role: 'user', disabled: true }),
     )
     await updateMember('a/b', { disabled: true })
     expect(calls[0].url).toBe('/api/members/a%2Fb')
     expect(calls[0].init?.method).toBe('PATCH')
     expect(calls[0].init?.body).toBe('{"disabled":true}')
+  })
+
+  it('updateMember 支持修改角色', async () => {
+    const calls = mockFetch(() =>
+      jsonResponse({ id: 'm1', username: 'kid', role: 'admin', disabled: false }),
+    )
+    await updateMember('m1', { role: 'admin' })
+    expect(calls[0].init?.method).toBe('PATCH')
+    expect(calls[0].init?.body).toBe('{"role":"admin"}')
+  })
+
+  it('createMember 可携带角色', async () => {
+    const calls = mockFetch(() =>
+      jsonResponse({ id: 'm2', username: 'mom', role: 'admin', disabled: false }),
+    )
+    await createMember({ username: 'mom', password: 'secret123', role: 'admin' })
+    expect(calls[0].url).toBe('/api/members')
+    expect(calls[0].init?.method).toBe('POST')
+    expect(calls[0].init?.body).toBe(
+      '{"username":"mom","password":"secret123","role":"admin"}',
+    )
   })
 })

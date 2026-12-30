@@ -15,6 +15,7 @@ import { MediaCard } from '../components/MediaCard'
 import { ViewerDialog } from '../components/ViewerDialog'
 import { useToast } from '../components/Toast'
 import { useTimeline } from '../timeline/useTimeline'
+import { canPurgeTrash } from '../utils/roles'
 
 interface Props {
   member: Member
@@ -282,7 +283,7 @@ export default function TrashPage({ member, onChanged }: Props) {
               <RotateCcw aria-hidden="true" className="size-3.5" />
               恢复
             </button>
-            {member.is_admin ? (
+            {canPurgeTrash(member.role) ? (
               <button
                 type="button"
                 className="btn btn-sm btn-danger"

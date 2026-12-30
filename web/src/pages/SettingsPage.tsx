@@ -11,6 +11,7 @@ import { useColorScheme } from '../theme/useColorScheme'
 import type { ColorSchemePreference } from '../theme/colorScheme'
 import { userMessage } from '../utils/errors'
 import { formatBytes } from '../utils/format'
+import { roleLabel } from '../utils/roles'
 
 interface Props {
   member: Member
@@ -93,7 +94,7 @@ export default function SettingsPage({ member, stats, onSignOut }: Props) {
                 {member.username}
               </h2>
               <p className="mt-0.5 text-sm text-ink-muted">
-                {member.is_admin ? '家庭管理员' : '家人'}
+                {roleLabel(member.role)}
               </p>
             </div>
           </div>

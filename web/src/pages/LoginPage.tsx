@@ -174,7 +174,7 @@ export default function LoginPage({ onSignIn, flash, onDismissFlash }: Props) {
             </button>
 
             <p className="text-center text-xs leading-5 text-ink-subtle">
-              还没有账号？请让家庭管理员帮你开通。
+              还没有账号？请让管理员帮你开通。
             </p>
           </form>
         </section>

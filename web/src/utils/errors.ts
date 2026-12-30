@@ -18,7 +18,7 @@ const FRIENDLY_MESSAGES: Record<string, string> = {
   invalid_username: '用户名不符合要求，请检查后重试',
   weak_password: '密码至少需要 8 位',
   username_taken: '这个用户名已经有人用了，换一个试试',
-  last_admin: '至少要保留一个可用的管理员账号',
+  invalid_role: '角色设置不正确，请选择管理员或家人',
   content_type_not_allowed: '目前只支持照片和视频',
   size_exceeded: '文件超过 10 GB，暂时无法上传',
   invalid_variant: '缩略图规格不受支持',

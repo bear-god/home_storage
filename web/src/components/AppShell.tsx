@@ -18,6 +18,7 @@ import type { RouteName } from '../router/useHashRoute'
 import { routeHref } from '../router/useHashRoute'
 import { cn } from '../utils/cn'
 import { formatBytes } from '../utils/format'
+import { canAccessMembers, roleLabel } from '../utils/roles'
 import { Avatar } from './Avatar'
 import { Logo } from './Logo'
 
@@ -25,14 +26,13 @@ interface NavEntry {
   route: RouteName
   label: string
   icon: LucideIcon
-  adminOnly?: boolean
 }
 
 const NAV: NavEntry[] = [
   { route: 'timeline', label: '时间线', icon: Images },
   { route: 'trash', label: '回收站', icon: Trash2 },
   { route: 'uploads', label: '上传', icon: UploadCloud },
-  { route: 'members', label: '家人', icon: Users, adminOnly: true },
+  { route: 'members', label: '家人', icon: Users },
   { route: 'settings', label: '设置', icon: Settings },
 ]
 
@@ -52,7 +52,9 @@ export function AppShell({
   children,
 }: AppShellProps) {
   const queue = useUploadQueue()
-  const navItems = NAV.filter((entry) => !entry.adminOnly || member.is_admin)
+  const navItems = NAV.filter((entry) =>
+    entry.route === 'members' ? canAccessMembers(member.role) : true,
+  )
 
   const pendingItems = queue.items.filter((item) => isPendingState(item.state))
   const activeCount = queue.items.filter((item) => isActiveState(item.state)).length
@@ -151,7 +153,7 @@ export function AppShell({
                 {member.username}
               </p>
               <p className="text-xs text-ink-muted">
-                {member.is_admin ? '管理员' : '家人'}
+                {roleLabel(member.role)}
               </p>
             </div>
             <button

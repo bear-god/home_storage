@@ -13,6 +13,7 @@ import type {
   RefreshCredentialsResponse,
   RestoreResponse,
   RevokeSessionsResponse,
+  Role,
   Stats,
   ThumbDeclaration,
   ThumbnailTicket,
@@ -157,14 +158,14 @@ export function listMembers(): Promise<MemberListResponse> {
 export function createMember(body: {
   username: string
   password: string
-  is_admin?: boolean
+  role?: Role
 }): Promise<MemberInfo> {
   return apiFetch<MemberInfo>('/api/members', { method: 'POST', body })
 }
 
 export function updateMember(
   id: string,
-  body: { disabled?: boolean; password?: string },
+  body: { disabled?: boolean; password?: string; role?: Role },
 ): Promise<MemberInfo> {
   return apiFetch<MemberInfo>(`/api/members/${encodeURIComponent(id)}`, {
     method: 'PATCH',
