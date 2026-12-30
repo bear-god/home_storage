@@ -329,7 +329,10 @@ pub async fn create_upload(pool: &SqlitePool, upload: NewUpload<'_>) -> Result<(
 /// 数据库查询失败时返回 `sqlx::Error`。
 pub async fn find_file(pool: &SqlitePool, id: &str) -> Result<Option<FileRow>, sqlx::Error> {
     let sql = format!("SELECT {FILE_COLUMNS} FROM files f WHERE f.id = ?");
-    let row = sqlx::query(&sql).bind(id).fetch_optional(pool).await?;
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(id)
+        .fetch_optional(pool)
+        .await?;
     Ok(row.as_ref().map(file_from_row))
 }
 
@@ -379,7 +382,7 @@ pub async fn timeline(
     }
     sql.push_str(" ORDER BY COALESCE(f.taken_at, f.created_at) DESC, f.id DESC LIMIT ?");
 
-    let mut query = sqlx::query(&sql);
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
     if let Some((sort_ts, id)) = &cursor {
         query = query.bind(*sort_ts).bind(id);
     }
@@ -407,7 +410,10 @@ pub async fn trash(pool: &SqlitePool, limit: i64) -> Result<Vec<TimelineItem>, s
           WHERE f.status = 'active' AND f.deleted_at IS NOT NULL
           ORDER BY f.deleted_at DESC, f.id DESC LIMIT ?"
     );
-    let rows = sqlx::query(&sql).bind(limit).fetch_all(pool).await?;
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(limit)
+        .fetch_all(pool)
+        .await?;
     Ok(rows
         .iter()
         .map(|row| TimelineItem {
@@ -486,7 +492,7 @@ pub async fn thumbs_for(
         "SELECT file_id, variant, object_key, status
            FROM thumbs WHERE file_id IN ({placeholders})"
     );
-    let mut query = sqlx::query(&sql);
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
     for id in file_ids {
         query = query.bind(id);
     }
@@ -561,7 +567,10 @@ pub async fn stale_uploads(pool: &SqlitePool, cutoff_ms: i64) -> Result<Vec<File
         "SELECT {FILE_COLUMNS} FROM files f
           WHERE f.status IN ('pending', 'completed') AND f.created_at < ?"
     );
-    let rows = sqlx::query(&sql).bind(cutoff_ms).fetch_all(pool).await?;
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(cutoff_ms)
+        .fetch_all(pool)
+        .await?;
     Ok(rows.iter().map(file_from_row).collect())
 }
 
@@ -580,7 +589,10 @@ pub async fn deleted_before(
         "SELECT {FILE_COLUMNS} FROM files f
           WHERE f.deleted_at IS NOT NULL AND f.deleted_at <= ?"
     );
-    let rows = sqlx::query(&sql).bind(cutoff_ms).fetch_all(pool).await?;
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(cutoff_ms)
+        .fetch_all(pool)
+        .await?;
     Ok(rows.iter().map(file_from_row).collect())
 }
 
@@ -591,7 +603,9 @@ pub async fn deleted_before(
 /// 数据库查询失败时返回 `sqlx::Error`。
 pub async fn active_files(pool: &SqlitePool) -> Result<Vec<FileRow>, sqlx::Error> {
     let sql = format!("SELECT {FILE_COLUMNS} FROM files f WHERE f.status = 'active'");
-    let rows = sqlx::query(&sql).fetch_all(pool).await?;
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .fetch_all(pool)
+        .await?;
     Ok(rows.iter().map(file_from_row).collect())
 }
 

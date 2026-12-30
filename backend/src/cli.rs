@@ -198,7 +198,7 @@ pub async fn backup_database(
 
     // VACUUM INTO 接的是字面量路径，所以要自己转义单引号。
     let literal = snapshot.to_string_lossy().replace('\'', "''");
-    sqlx::query(&format!("VACUUM INTO '{literal}'"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("VACUUM INTO '{literal}'")))
         .execute(pool)
         .await?;
 
