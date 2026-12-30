@@ -1,7 +1,7 @@
 //! 命令行子命令与参数解析。
 //!
 //! 不带子命令时由 `main.rs` 启动服务；这里负责：
-//! - `config init`：生成默认配置文件；
+//! - `config init`：生成默认配置文件，可用 `--env` 同时生成环境变量模板；
 //! - `config check`：校验配置文件与必需环境变量（类似 `nginx -t`）；
 //! - `admin create`：库里没有成员时**引导**创建第一个管理员；
 //! - `backup`：用 `VACUUM INTO` 生成一致性快照并上传到对象存储。
@@ -99,7 +99,7 @@ pub enum ConfigAction {
         /// 如果配置文件已存在则覆盖
         #[arg(long)]
         force: bool,
-        #[allow(missing_docs)]
+        /// 同时生成环境变量模板（文件已存在时需 --force）
         #[arg(long, value_name = "PATH")]
         env: Option<PathBuf>,
     },

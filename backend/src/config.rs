@@ -191,7 +191,7 @@ web_origin = ""
 "#
 }
 
-#[allow(missing_docs)]
+/// 默认环境变量模板的文本内容（`config init --env` 生成它）。
 pub fn default_env_file() -> String {
     let mut text = String::from(
         "# home_storage 敏感环境变量模板。\n\

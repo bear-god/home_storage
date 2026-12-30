@@ -71,7 +71,7 @@
 
 ## 配置与安全边界
 
-- 非敏感配置位于 `/opt/home-storage/deploy/home-storage.toml`（不进仓库），容器内默认读取 `/etc/home-storage/config.toml`；`--config` 指定其他路径，`--bind`、`--data-dir`、`--log-level` 通过命令行覆盖。`config check` 校验配置文件与必需环境变量；`config init` 生成默认配置文件。字段全集见 [deploy.md](./deploy.md#配置文件与环境变量)。
+- 非敏感配置位于 `/opt/home-storage/deploy/home-storage.toml`（不进仓库），容器内默认读取 `/etc/home-storage/config.toml`；`--config` 指定其他路径，`--bind`、`--data-dir`、`--log-level` 通过命令行覆盖。`config check` 校验配置文件与必需环境变量；`config init` 生成默认配置文件，加 `--env <路径>` 同时生成环境变量模板。字段全集见 [deploy.md](./deploy.md#配置文件与环境变量)。
 - 敏感信息只通过 `/opt/home-storage/deploy/home-storage.env` 的 3 个环境变量提供：`HS_OSS_ACCESS_KEY_ID`、`HS_OSS_ACCESS_KEY_SECRET`、`HS_CDN_AUTH_KEY`（权限 `600`，不进仓库）。Compose 变量位于 `/opt/home-storage/.env`：`HS_IMAGE`、`HS_HOST_DATA_DIR`。
 - `[http].web_origin=https://hs.beargod.cool`：后端 CORS 只允许该精确 Origin 携带 Cookie 访问 API。
 - 登录态是 `hs-api.beargod.cool` 的 host-only `HttpOnly; Secure; SameSite=Lax` Cookie；前端域名拿不到 Cookie。
