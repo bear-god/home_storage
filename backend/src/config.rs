@@ -163,6 +163,8 @@ pub fn default_config_toml() -> &'static str {
 #   home_storage --config /etc/home-storage/config.toml config check
 # 重新生成默认配置（覆盖已有文件）：
 #   home_storage --config /etc/home-storage/config.toml config init --force
+# 同时生成环境变量模板：
+#   home_storage --config /etc/home-storage/config.toml config init --env /etc/home-storage/home-storage.env
 
 [server]
 bind = "0.0.0.0:8080"
@@ -170,23 +172,38 @@ data_dir = "data"
 log_level = "info"
 
 [oss]
-bucket = "media-home-storage"
-endpoint = "https://media-home-storage.oss-cn-chengdu.aliyuncs.com"
-api_endpoint = "https://oss-cn-chengdu.aliyuncs.com"
-region = "cn-chengdu"
+bucket = ""
+endpoint = ""
+api_endpoint = ""
+region = ""
 
 [media]
-host = "media-home-storage.beargod.cool"
+host = ""
 
 [http]
-web_origin = "https://hs.beargod.cool"
+web_origin = ""
 
 # STS 可选：需要 >100 MiB 分片上传时取消下面整段注释并填入角色 ARN。
 # [sts]
-# role_arn = "acs:ram::<账号ID>:role/home-storage-uploader"
-# endpoint = "https://sts.aliyuncs.com"
-# session_name = "home-storage"
+# role_arn = ""
+# endpoint = ""
+# session_name = ""
 "#
+}
+
+/// 默认环境变量模板的文本内容（`config init --env` 生成它）。
+pub fn default_env_file() -> String {
+    let mut text = String::from(
+        "# home_storage 敏感环境变量模板。\n\
+         # 敏感信息只通过环境变量提供，不写进配置文件；**这个文件绝不进仓库**。\n\
+         #\n\
+         # 以下三项为必填，空值或缺失会在启动 / `config check` 时明确报错。\n\n",
+    );
+    for name in SECRET_ENV_NAMES {
+        text.push_str(name);
+        text.push_str("=\n");
+    }
+    text
 }
 
 /// 校验后的 OSS 参数。
@@ -668,6 +685,31 @@ mod tests {
     }
 
     #[test]
+    fn default_env_template_lists_every_secret() {
+        let text = default_env_file();
+        for name in SECRET_ENV_NAMES {
+            let line = format!("{name}=");
+            assert!(
+                text.lines().any(|candidate| candidate == line),
+                "missing {line}: {text}"
+            );
+        }
+    }
+
+    fn valid_config_file() -> FileConfig {
+        let mut file = parse_file(default_config_toml());
+        file.oss = OssFileConfig {
+            bucket: "media-home-storage".to_owned(),
+            endpoint: "https://media-home-storage.oss-cn-chengdu.aliyuncs.com".to_owned(),
+            region: "cn-chengdu".to_owned(),
+            api_endpoint: Some("https://oss-cn-chengdu.aliyuncs.com".to_owned()),
+        };
+        file.media.host = DEFAULT_MEDIA_HOST.to_owned();
+        file.http.web_origin = DEFAULT_WEB_ORIGIN.to_owned();
+        file
+    }
+
+    #[test]
     fn debug_redacts_secrets() {
         let config = for_tests();
         let rendered = format!("{:?}", config.secrets);
@@ -677,27 +719,34 @@ mod tests {
     }
 
     #[test]
-    fn default_template_parses_and_matches_defaults() {
+    fn default_template_parses_with_empty_placeholders() {
         let file = parse_file(default_config_toml());
-        let base = resolve_file_config(file, &Overrides::default())
-            .expect("default config should be valid");
+        assert_eq!(file.server, ServerFileConfig::default());
+        assert_eq!(file.oss.bucket, "");
+        assert_eq!(file.oss.endpoint, "");
+        assert_eq!(file.oss.api_endpoint.as_deref(), Some(""));
+        assert_eq!(file.oss.region, "");
+        assert_eq!(file.media.host, "");
+        assert_eq!(file.http.web_origin, "");
+        assert!(file.sts.is_none());
 
-        assert_eq!(base.server, ServerSettings::default());
-        assert_eq!(base.oss.bucket, "media-home-storage");
-        assert_eq!(
-            base.oss.endpoint,
-            "https://media-home-storage.oss-cn-chengdu.aliyuncs.com"
-        );
-        assert_eq!(base.oss.api_endpoint, "https://oss-cn-chengdu.aliyuncs.com");
-        assert_eq!(base.oss.region, "cn-chengdu");
-        assert_eq!(base.media_host, DEFAULT_MEDIA_HOST);
-        assert_eq!(base.web_origin, DEFAULT_WEB_ORIGIN);
-        assert!(base.sts.is_none());
+        let error = resolve_file_config(file, &Overrides::default()).unwrap_err();
+        let rendered = error.to_string();
+        for field in [
+            "oss.bucket",
+            "oss.endpoint",
+            "oss.api_endpoint",
+            "oss.region",
+            "media.host",
+            "http.web_origin",
+        ] {
+            assert!(rendered.contains(field), "missing {field}: {rendered}");
+        }
     }
 
     #[test]
     fn overrides_replace_file_values() {
-        let file = parse_file(default_config_toml());
+        let file = valid_config_file();
         let overrides = Overrides {
             bind: Some("127.0.0.1:18080".parse().unwrap()),
             data_dir: Some(PathBuf::from("/tmp/home-storage")),
@@ -728,7 +777,7 @@ region = "cn-chengdu"
 
     #[test]
     fn web_origin_trailing_slash_is_trimmed() {
-        let mut file = parse_file(default_config_toml());
+        let mut file = valid_config_file();
         file.http.web_origin = "https://hs.beargod.cool/".to_owned();
         let base = resolve_file_config(file, &Overrides::default()).unwrap();
         assert_eq!(base.web_origin, "https://hs.beargod.cool");
@@ -736,7 +785,7 @@ region = "cn-chengdu"
 
     #[test]
     fn sts_section_is_optional_but_validated_when_present() {
-        let mut file = parse_file(default_config_toml());
+        let mut file = valid_config_file();
         file.sts = Some(StsFileConfig {
             role_arn: "acs:ram::123:role/home-storage-uploader".to_owned(),
             endpoint: DEFAULT_STS_ENDPOINT.to_owned(),
@@ -838,7 +887,7 @@ region = "cn-chengdu"
     #[test]
     fn load_base_config_reads_a_file() {
         let path = temp_config_path("load");
-        std::fs::write(&path, default_config_toml()).unwrap();
+        std::fs::write(&path, toml::to_string(&valid_config_file()).unwrap()).unwrap();
 
         let base = load_base_config(&path, &Overrides::default()).unwrap();
         assert_eq!(base.oss.bucket, "media-home-storage");

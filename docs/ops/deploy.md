@@ -194,7 +194,7 @@ sudo chown -R beargod:beargod /opt/home-storage
 
 ### 配置文件
 
-从模板复制后修改；或在有二进制文件的机器上执行 `home_storage config init --config <路径>` 生成默认配置（`--force` 覆盖已有文件）：
+从模板复制后修改；或在有二进制文件的机器上执行 `home_storage config init --config <路径> --env <路径>` 生成默认配置与环境变量模板（`--env` 可省略；目标文件已存在时拒绝写入，`--force` 才覆盖；Unix 下环境变量文件权限为 `0600`）：
 
 ```bash
 cd /opt/home-storage
@@ -207,7 +207,7 @@ $EDITOR deploy/home-storage.toml
 | 配置项 | 必填 | 默认值 | 作用 / 易错点 |
 |---|---|---|---|
 | `[server].bind` | 否 | `0.0.0.0:8080` | 服务监听地址；容器内保持 `0.0.0.0:8080` |
-| `[server].data_dir` | 否 | `data`（部署模板为 `/var/lib/home-storage`） | SQLite 与临时快照目录；对应挂载到宿主 `/data/home-storage` |
+| `[server].data_dir` | 否 | `data`（容器部署需改为 `/var/lib/home-storage`） | SQLite 与临时快照目录；对应挂载到宿主 `/data/home-storage` |
 | `[server].log_level` | 否 | `info` | tracing 日志过滤表达式（`debug` 排查签名与请求） |
 | `[oss].bucket` | 是 | — | 媒体 OSS 桶名（线上 `media-home-storage`） |
 | `[oss].endpoint` | 是 | — | 浏览器直传用的桶域名，形如 `https://<bucket>.oss-<region>.aliyuncs.com` |
@@ -244,7 +244,7 @@ home_storage --config /opt/home-storage/deploy/home-storage.toml config check
 
 ### 敏感环境变量
 
-从模板复制后填写；`deploy/home-storage.env` 不进仓库：
+从模板复制后填写，或由 `home_storage config init --env <路径>` 生成空白模板后填写；`deploy/home-storage.env` 不进仓库：
 
 ```bash
 cd /opt/home-storage

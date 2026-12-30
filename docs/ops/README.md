@@ -38,7 +38,7 @@
 | 文件 | 作用 |
 |---|---|
 | `deploy/home-storage.toml.example` | 服务端配置文件模板；复制为 `deploy/home-storage.toml` 后修改，或由 `home_storage config init` 生成 |
-| `deploy/home-storage.env.example` | 敏感环境变量模板（OSS AccessKey 与 `HS_CDN_AUTH_KEY`）；复制为 `deploy/home-storage.env` 后填写 |
+| `deploy/home-storage.env.example` | 敏感环境变量模板（OSS AccessKey 与 `HS_CDN_AUTH_KEY`）；复制为 `deploy/home-storage.env` 后填写，或由 `home_storage config init --env <路径>` 生成 |
 | `scripts/verify_media_domain.py` | 验收媒体域读链路：签名、ESA 缓存头、缓存命中、尾参不进缓存键、Range、HEAD；用法见 [deploy.md](./deploy.md#媒体域验收) |
 | `docker-compose.yml` | 只运行后端 `app` 容器；挂载 `deploy/home-storage.toml` 到容器默认配置路径，默认发布到宿主机 `127.0.0.1:8080` |
 

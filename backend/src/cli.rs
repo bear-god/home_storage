@@ -1,14 +1,14 @@
 //! 命令行子命令与参数解析。
 //!
 //! 不带子命令时由 `main.rs` 启动服务；这里负责：
-//! - `config init`：生成默认配置文件；
+//! - `config init`：生成默认配置文件，可用 `--env` 同时生成环境变量模板；
 //! - `config check`：校验配置文件与必需环境变量（类似 `nginx -t`）；
 //! - `admin create`：库里没有成员时**引导**创建第一个管理员；
 //! - `backup`：用 `VACUUM INTO` 生成一致性快照并上传到对象存储。
 //!
 //! 密码从 **stdin** 读，不从参数读：命令行参数会进 shell 历史和进程列表。
 
-use std::io::BufRead;
+use std::io::{BufRead, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
@@ -99,6 +99,9 @@ pub enum ConfigAction {
         /// 如果配置文件已存在则覆盖
         #[arg(long)]
         force: bool,
+        /// 同时生成环境变量模板（文件已存在时需 --force）
+        #[arg(long, value_name = "PATH")]
+        env: Option<PathBuf>,
     },
     /// 校验配置文件与必需的环境变量（类似 nginx -t）
     Check,
@@ -243,19 +246,41 @@ pub async fn run_command(cli: &Cli, command: &Command) -> i32 {
 
 fn run_config(cli: &Cli, action: &ConfigAction) -> i32 {
     match action {
-        ConfigAction::Init { force } => run_config_init(cli, *force),
+        ConfigAction::Init { force, env } => run_config_init(cli, *force, env.as_deref()),
         ConfigAction::Check => run_config_check(cli),
     }
 }
 
-fn run_config_init(cli: &Cli, force: bool) -> i32 {
+fn run_config_init(cli: &Cli, force: bool, env_path: Option<&Path>) -> i32 {
     let path = cli.config_path();
+    if let Some(env_path) = env_path {
+        if env_path.as_os_str().is_empty() {
+            eprintln!("Environment file path must not be empty");
+            return 1;
+        }
+        if env_path == path.as_path() {
+            eprintln!(
+                "Config file and environment file must be different paths: {}",
+                path.display()
+            );
+            return 1;
+        }
+    }
     if path.exists() && !force {
         eprintln!(
             "Config file already exists: {} (use --force to overwrite)",
             path.display()
         );
         return 1;
+    }
+    if let Some(env_path) = env_path {
+        if env_path.exists() && !force {
+            eprintln!(
+                "Environment file already exists: {} (use --force to overwrite)",
+                env_path.display()
+            );
+            return 1;
+        }
     }
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -268,15 +293,58 @@ fn run_config_init(cli: &Cli, force: bool) -> i32 {
             }
         }
     }
+    if let Some(env_path) = env_path {
+        if let Some(parent) = env_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                if let Err(error) = std::fs::create_dir_all(parent) {
+                    eprintln!(
+                        "Failed to create environment directory ({}): {error}",
+                        parent.display()
+                    );
+                    return 1;
+                }
+            }
+        }
+    }
     if let Err(error) = std::fs::write(&path, config::default_config_toml()) {
         eprintln!("Failed to write config file ({}): {error}", path.display());
         return 1;
     }
+    if let Some(env_path) = env_path {
+        if let Err(error) = write_env_file(env_path) {
+            eprintln!(
+                "Failed to write environment file ({}): {error}",
+                env_path.display()
+            );
+            return 1;
+        }
+    }
 
     println!("Wrote default config: {}", path.display());
-    println!("Edit the file as needed; secrets are provided via environment variables:");
+    if let Some(env_path) = env_path {
+        println!("Wrote environment template: {}", env_path.display());
+    }
+    println!("Edit the files as needed; secrets are provided via environment variables:");
     println!("  HS_OSS_ACCESS_KEY_ID, HS_OSS_ACCESS_KEY_SECRET, HS_CDN_AUTH_KEY");
     0
+}
+
+fn write_env_file(path: &Path) -> std::io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    file.write_all(config::default_env_file().as_bytes())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
 }
 
 fn run_config_check(cli: &Cli) -> i32 {
@@ -481,7 +549,30 @@ mod tests {
         assert_eq!(
             init.command,
             Some(Command::Config {
-                action: ConfigAction::Init { force: true }
+                action: ConfigAction::Init {
+                    force: true,
+                    env: None
+                }
+            })
+        );
+
+        let init_env = Cli::try_parse_from([
+            "home_storage",
+            "config",
+            "init",
+            "--config",
+            "./home-storage.toml",
+            "--env",
+            "./home-storage.env",
+        ])
+        .unwrap();
+        assert_eq!(
+            init_env.command,
+            Some(Command::Config {
+                action: ConfigAction::Init {
+                    force: false,
+                    env: Some(PathBuf::from("./home-storage.env"))
+                }
             })
         );
 
@@ -531,16 +622,65 @@ mod tests {
             command: None,
         };
 
-        assert_eq!(run_config_init(&cli, false), 0);
+        assert_eq!(run_config_init(&cli, false, None), 0);
         assert!(path.exists());
-        assert_eq!(run_config_init(&cli, false), 1);
-        assert_eq!(run_config_init(&cli, true), 0);
+        assert_eq!(run_config_init(&cli, false, None), 1);
+        assert_eq!(run_config_init(&cli, true, None), 0);
 
-        let base = config::load_base_config(&path, &config::Overrides::default()).unwrap();
-        assert_eq!(base.server, config::ServerSettings::default());
-        assert_eq!(base.oss.bucket, "media-home-storage");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            config::default_config_toml()
+        );
+        let error = config::load_base_config(&path, &config::Overrides::default()).unwrap_err();
+        assert!(error.to_string().contains("oss.bucket"), "{error}");
 
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn config_init_env_creates_template_and_refuses_overwrite_without_force() {
+        let dir = std::env::temp_dir().join(format!("hs-cli-env-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let config_path = dir.join("config.toml");
+        let env_path = dir.join("home-storage.env");
+        let cli = Cli {
+            config: Some(config_path.clone()),
+            bind: None,
+            data_dir: None,
+            log_level: None,
+            command: None,
+        };
+
+        assert_eq!(run_config_init(&cli, false, Some(&env_path)), 0);
+        assert_eq!(
+            std::fs::read_to_string(&config_path).unwrap(),
+            config::default_config_toml()
+        );
+        assert_eq!(
+            std::fs::read_to_string(&env_path).unwrap(),
+            config::default_env_file()
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&env_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        std::fs::remove_file(&config_path).unwrap();
+        std::fs::write(&env_path, "KEEP=1\n").unwrap();
+        assert_eq!(run_config_init(&cli, false, Some(&env_path)), 1);
+        assert!(!config_path.exists());
+        assert_eq!(std::fs::read_to_string(&env_path).unwrap(), "KEEP=1\n");
+
+        assert_eq!(run_config_init(&cli, true, Some(&env_path)), 0);
+        assert_eq!(
+            std::fs::read_to_string(&env_path).unwrap(),
+            config::default_env_file()
+        );
+        assert_eq!(run_config_init(&cli, true, Some(&config_path)), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
