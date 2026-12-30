@@ -1,5 +1,5 @@
 #!/bin/sh
-# 非 docs 提交禁止改动代码文件中的注释；规则见 docs/comment-convention.md。
+# 非 docs 提交禁止改动代码文件中的注释；规则见 docs/conventions/comment-convention.md。
 root=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
 script="$root/tools/git-hooks/check_comments.py"
 [ -f "$script" ] || exit 0

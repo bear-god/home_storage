@@ -4,8 +4,7 @@
 # 默认只把容器 8080 映射到宿主机 127.0.0.1:8080，供宿主机自行选择的反向代理访问；
 # 不要在安全组放行 8080。需要其他暴露方式时自行修改 ports。
 #
-# 镜像 tag 由发布流程决定：当前生产用 :latest；升级前固定 rollback 版本 tag，
-# 回滚与限制见 docs/ops/operations.md。部署步骤见 docs/ops/deploy.md。
+# 镜像 tag 由部署环境决定。部署步骤见 docs/ops/deploy-backend.md。
 services:
   app:
     image: ${HS_IMAGE:?请在 .env 或命令行里设置 HS_IMAGE（形如 registry/x/home-storage:<sha>）}

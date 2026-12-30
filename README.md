@@ -4,7 +4,7 @@
 
 后端只签发凭证、记录元数据并做复核；文件字节由浏览器直传对象存储，读取经 ESA 边缘下发。这套结构让服务跑在带宽很低的机器上。
 
-当前版本为 V1，已在真实环境验收并部署。生产前端 `https://hs.beargod.cool`，API `https://hs-api.beargod.cool`；生产事实见 [生产事实](./docs/ops/production.md)。
+当前版本为 V1，已在真实环境验收并部署。
 
 ## 架构要点
 
@@ -78,9 +78,9 @@ HS_TEST_OSS=1 HS_TEST_CONFIG=./home-storage.toml cargo test -- --ignored
 
 该用例只做无害操作（HEAD 与 DELETE 一个不存在的 key、列出一个前缀），不修改桶内数据。
 
-## 部署
+## 部署与构建
 
-部署与日常运维见 [部署与运维文档](./docs/ops/README.md) 与 [生产事实](./docs/ops/production.md)。镜像由 ACR 个人版绑定 GitHub 构建；CI 在 push `main` 与 PR 时验证镜像构建。
+部署与构建见 [部署与构建文档](./docs/ops/README.md)。CI 在 push `main` 与 PR 时验证 Rust、Web 与镜像构建。
 
 ## 目录结构
 
@@ -96,8 +96,9 @@ backend/            Rust 服务
 web/                React 前端
 deploy/             部署模板（TOML 配置与环境变量）
 docs/
-  README.md         文档索引与规范
-  ops/              部署与运维（入口 docs/ops/README.md）
+  README.md         文档索引
+  conventions/      开发与协作规范（入口 docs/conventions/README.md）
+  ops/              部署与构建（入口 docs/ops/README.md）
 scripts/            运维与验收脚本
 tools/git-hooks/    Git 提交钩子
 ```
@@ -106,8 +107,7 @@ tools/git-hooks/    Git 提交钩子
 
 - [文档索引](./docs/README.md)
 - [术语表](./GLOSSARY.md)
-- [部署与运维文档](./docs/ops/README.md)
-- 规范：[文档结构](./docs/doc-structure.md)、[文档写作](./docs/doc-writing.md)、[Git 提交](./docs/git-commit-convention.md)、[注释](./docs/comment-convention.md)、[日志](./docs/logging-convention.md)、[Rust 编程](./docs/rust-convention.md)
+- [AI 协作约定](./AGENTS.md)
 - 路线图与决策票：GitHub Issues 中的「家庭文件服务 V1 路线图」
 
 ## 许可证
