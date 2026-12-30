@@ -18,6 +18,7 @@ import {
   trashRemainingDays,
 } from '../utils/format'
 import { detailImageUrl, formatDimensions, isVideo } from '../utils/file'
+import { canPurgeTrash } from '../utils/roles'
 import { Dialog } from './Dialog'
 
 interface ViewerDialogProps {
@@ -240,7 +241,7 @@ export function ViewerDialog({
                       <RotateCcw aria-hidden="true" className="size-3.5" />
                       恢复
                     </button>
-                    {member.is_admin ? (
+                    {canPurgeTrash(member.role) ? (
                       <button
                         type="button"
                         onClick={() => onPurge(file)}

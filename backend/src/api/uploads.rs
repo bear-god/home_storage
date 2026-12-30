@@ -524,7 +524,7 @@ mod tests {
     async fn authed() -> Session {
         let (state, store) = crate::api::test_state().await;
         let hash = password::hash_password("secret").unwrap();
-        store::create_member(&state.db, "m1", "mom", &hash, false, 0)
+        store::create_member(&state.db, "m1", "mom", &hash, crate::domain::Role::User, 0)
             .await
             .unwrap();
         let token = "test-session-token";
@@ -801,9 +801,16 @@ mod tests {
         let id = key.rsplit('/').next().unwrap().to_owned();
 
         let hash = password::hash_password("other").unwrap();
-        store::create_member(&session.state.db, "m2", "dad", &hash, false, 0)
-            .await
-            .unwrap();
+        store::create_member(
+            &session.state.db,
+            "m2",
+            "dad",
+            &hash,
+            crate::domain::Role::User,
+            0,
+        )
+        .await
+        .unwrap();
         let other_token = "other-token";
         store::create_session(
             &session.state.db,

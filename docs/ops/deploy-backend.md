@@ -44,8 +44,7 @@ chmod 600 deploy/home-storage.env
 | `HS_OSS_ACCESS_KEY_ID` | 对象存储 AccessKey ID |
 | `HS_OSS_ACCESS_KEY_SECRET` | 对象存储 AccessKey Secret |
 | `HS_CDN_AUTH_KEY` | 媒体读 URL 的签名密钥，与边缘鉴权配置一致 |
-
-变量缺失或为空时，启动与 `config check` 会一次性列出并返回非 0。
+| `HS_ROOT_PASSWORD` | 可选：仅首次启动创建 `root` 账号时的初始密码，创建后可删除 |
 
 ## 构建镜像与准备数据目录
 
@@ -73,13 +72,21 @@ curl -sS http://127.0.0.1:8080/api/healthz
 
 `docker-compose.yml` 只把容器 `8080` 发布到宿主机 `127.0.0.1:8080`。对外提供服务时，由部署环境在前面配置 HTTPS 反向代理，并把真实客户端地址写入 `X-Forwarded-For`。
 
-## 创建第一个管理员
+## root 账号初始化与密码重置
+
+数据库中没有 `root` 账号时，首次启动会创建超级管理员账号 `root`：优先使用 `HS_ROOT_PASSWORD`。
+
+忘记 `root` 密码时，在服务器上重置：
 
 ```bash
-docker compose run --rm -i app admin create --username <name> --password-stdin
+# 交互输入两次新密码
+docker compose run --rm -i app root passwd
+
+# 或从标准输入读取一行
+docker compose run --rm -T app root passwd --password-stdin < /path/to/password.txt
 ```
 
-密码从标准输入读取，避免进入 shell 历史与进程列表。数据库中已有成员时命令拒绝创建。
+`root passwd` 只加载基础配置，不要求对象存储与 CDN 密钥；成功后更新密码。`root` 也可登录后在设置页通过当前密码修改自己的密码。
 
 ## 更新镜像
 

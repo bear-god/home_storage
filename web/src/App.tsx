@@ -9,6 +9,7 @@ import { ToastProvider } from './components/Toast'
 import { useStats } from './hooks/useStats'
 import { useHashRoute } from './router/useHashRoute'
 import { UploadQueueProvider } from './uploads/UploadQueue'
+import { canAccessMembers } from './utils/roles'
 import LoginPage from './pages/LoginPage'
 import MembersPage from './pages/MembersPage'
 import SettingsPage from './pages/SettingsPage'
@@ -86,7 +87,7 @@ function AuthenticatedApp({
         {route === 'uploads' ? <UploadsPage /> : null}
 
         {route === 'members' ? (
-          member.is_admin ? (
+          canAccessMembers(member.role) ? (
             <MembersPage
               member={member}
               onChanged={refreshStats}
@@ -110,7 +111,7 @@ function ForbiddenPage() {
     <EmptyState
       icon={ShieldAlert}
       title="这个页面只有管理员能进入"
-      description="如需调整家人账号，请让家庭管理员来操作。"
+      description="如需调整家人账号，请让管理员来操作。"
       action={
         <a href="#/timeline" className="btn btn-secondary">
           返回时间线

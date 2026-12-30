@@ -85,18 +85,18 @@ pub(crate) async fn require_session(
     Ok((session, member))
 }
 
-/// 要求管理员。前端隐藏按钮不等于权限，服务端必须在此校验（#12）。
+/// 要求管理员及以上角色（`admin` 或 `root`）。前端隐藏按钮不等于权限，服务端必须在此校验（#12）。
 ///
 /// # Errors
 ///
-/// 会话校验失败时按 [`require_session`] 返回 401 或 500；已登录但不是管理员时返回
+/// 会话校验失败时按 [`require_session`] 返回 401 或 500；已登录但不是管理员及以上时返回
 /// 403 `forbidden`。
 pub(crate) async fn require_admin(
     state: &AppState,
     headers: &HeaderMap,
 ) -> Result<(store::SessionRow, store::Member), ApiError> {
     let (session, member) = require_session(state, headers).await?;
-    if !member.is_admin {
+    if !member.role.can_manage() {
         return Err(ApiError::forbidden());
     }
     Ok((session, member))
@@ -191,7 +191,7 @@ pub async fn login(
     let mut response = Json(json!({
         "id": member.id,
         "username": member.username,
-        "is_admin": member.is_admin,
+        "role": member.role.as_str(),
     }))
     .into_response();
 
@@ -202,7 +202,7 @@ pub async fn login(
     Ok(response)
 }
 
-/// 返回当前登录成员的信息（`id`、`username`、`is_admin`）。
+/// 返回当前登录成员的信息（`id`、`username`、`role`）。
 ///
 /// 成功调用可能触发会话滑动续期。
 ///
@@ -218,7 +218,7 @@ pub async fn me(
     Ok(Json(json!({
         "id": member.id,
         "username": member.username,
-        "is_admin": member.is_admin,
+        "role": member.role.as_str(),
     })))
 }
 
@@ -261,7 +261,7 @@ mod tests {
     async fn state() -> AppState {
         let (state, _store) = crate::api::test_state().await;
         let hash = password::hash_password("secret").unwrap();
-        store::create_member(&state.db, "m1", "mom", &hash, true, 0)
+        store::create_member(&state.db, "m1", "mom", &hash, crate::domain::Role::Admin, 0)
             .await
             .unwrap();
         state
@@ -297,6 +297,7 @@ mod tests {
         let (status, headers, body) = send(&state, login_request("mom", "secret")).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["username"], "mom");
+        assert_eq!(body["role"], "admin");
 
         let set_cookie = headers
             .get(header::SET_COOKIE)
@@ -320,7 +321,8 @@ mod tests {
         let (status, _, body) = send(&state, request).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["username"], "mom");
-        assert_eq!(body["is_admin"], true);
+        assert_eq!(body["role"], "admin");
+        assert!(body.get("is_admin").is_none());
     }
 
     #[tokio::test]

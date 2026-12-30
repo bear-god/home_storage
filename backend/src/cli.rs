@@ -3,12 +3,13 @@
 //! 不带子命令时由 `main.rs` 启动服务；这里负责：
 //! - `config init`：生成默认配置文件，可用 `--env` 同时生成环境变量模板；
 //! - `config check`：校验配置文件与必需环境变量（类似 `nginx -t`）；
-//! - `admin create`：库里没有成员时**引导**创建第一个管理员；
+//! - `root passwd`：重置 `root` 密码、清除禁用状态并撤销其全部会话；
 //! - `backup`：用 `VACUUM INTO` 生成一致性快照并上传到对象存储。
 //!
-//! 密码从 **stdin** 读，不从参数读：命令行参数会进 shell 历史和进程列表。
+//! 服务首次启动时若数据库没有 `root`，按启动参数、`HS_ROOT_PASSWORD`、终端交互的优先级
+//! 取得密码并创建账号；新增密码时默认从终端隐藏输入或 stdin 读取。
 
-use std::io::{BufRead, Write};
+use std::io::{BufRead, IsTerminal, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
@@ -19,6 +20,7 @@ use crate::auth::{password, token};
 use crate::clock;
 use crate::config;
 use crate::db;
+use crate::domain::Role;
 use crate::objects::oss::OssStore;
 use crate::objects::ObjectStore;
 use crate::store;
@@ -26,6 +28,10 @@ use crate::timefmt;
 
 /// 数据库文件名，位于配置的 `server.data_dir` 下（见 [`open_database`]）。
 pub const DB_FILE: &str = "home_storage.db";
+/// 首次启动设置初始 `root` 密码的环境变量名。
+pub const ROOT_PASSWORD_ENV: &str = "HS_ROOT_PASSWORD";
+/// 超级管理员账号固定使用的用户名。
+pub const ROOT_USERNAME: &str = "root";
 
 /// 顶层参数与子命令。
 #[derive(Debug, Parser, PartialEq, Eq)]
@@ -51,12 +57,36 @@ pub struct Cli {
     #[arg(long, global = true, value_name = "LEVEL")]
     pub log_level: Option<String>,
 
+    /// 首次启动时设置 root 密码（仅在 root 不存在且未使用子命令时生效）
+    #[arg(long, value_name = "PASSWORD")]
+    pub root_passwd: Option<String>,
+
     /// 要执行的子命令；省略时启动服务。
     #[command(subcommand)]
     pub command: Option<Command>,
 }
 
 impl Cli {
+    /// 解析命令行，并拒绝把 `--root-passwd` 与任何子命令一起使用。
+    ///
+    /// # Errors
+    ///
+    /// 参数无法解析，或 `--root-passwd` 与子命令同时出现时返回 [`clap::Error`]。
+    pub fn try_parse_from<I, T>(itr: I) -> Result<Self, clap::Error>
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<std::ffi::OsString> + Clone,
+    {
+        let cli = <Self as Parser>::try_parse_from(itr)?;
+        if cli.root_passwd.is_some() && cli.command.is_some() {
+            return Err(clap::Error::raw(
+                clap::error::ErrorKind::ArgumentConflict,
+                "--root-passwd cannot be used with a subcommand",
+            ));
+        }
+        Ok(cli)
+    }
+
     /// 实际使用的配置文件路径：`--config` 优先，否则用 [`config::DEFAULT_CONFIG_PATH`]。
     pub fn config_path(&self) -> PathBuf {
         config::resolve_config_path(self.config.as_deref())
@@ -81,11 +111,11 @@ pub enum Command {
         #[command(subcommand)]
         action: ConfigAction,
     },
-    /// 管理成员
-    Admin {
-        /// 要执行的成员管理动作。
+    /// 管理 root 账号
+    Root {
+        /// 要执行的 root 管理动作。
         #[command(subcommand)]
-        action: AdminAction,
+        action: RootAction,
     },
     /// 备份数据库并上传到对象存储
     Backup,
@@ -107,17 +137,17 @@ pub enum ConfigAction {
     Check,
 }
 
-/// `admin` 子命令的动作（目前只有创建第一个管理员）。
+/// `root` 子命令的动作（目前只有重置密码）。
 #[derive(Debug, Subcommand, PartialEq, Eq)]
-pub enum AdminAction {
-    /// 创建第一个管理员（库里已有成员时拒绝）
-    Create {
-        /// 管理员用户名
-        #[arg(long, short)]
-        username: String,
-        /// 从标准输入读取密码（避免进 shell 历史和进程列表）
-        #[arg(long)]
+pub enum RootAction {
+    /// 重置 root 密码并撤销其全部会话
+    Passwd {
+        /// 从标准输入读一行作为新密码
+        #[arg(long, conflicts_with = "passwd")]
         password_stdin: bool,
+        /// 直接指定新密码
+        #[arg(long, value_name = "PASSWORD")]
+        passwd: Option<String>,
     },
 }
 
@@ -135,43 +165,152 @@ pub async fn open_database(data_dir: &Path) -> Result<SqlitePool, Box<dyn std::e
     Ok(pool)
 }
 
-/// [`create_admin`] 的结果。
+/// 首次启动初始化 `root` 账号的结果。
 #[derive(Debug, PartialEq, Eq)]
-pub enum CreateAdminOutcome {
-    /// 创建成功：新管理员已以 `is_admin = true` 写入 `members`。
+pub enum RootInitOutcome {
+    /// 已创建 `root` 账号。
     Created,
-    /// 库里已经有成员了。**拒绝**创建，防止误建第二个管理员。
-    MembersExist,
+    /// `root` 账号已存在，未做任何修改。
+    AlreadyExists,
 }
 
-/// 创建第一个管理员。库里已有成员时不做任何事。
-///
-/// `username` 会先 `trim`；空用户名或空密码直接报错。成功时新成员的 `is_admin` 为 `true`。
+/// 首次启动时 `root` 密码的来源。
+#[derive(Debug, PartialEq, Eq)]
+pub enum RootPasswordPlan {
+    /// 直接使用给定密码。
+    Provided(String),
+    /// 从终端交互输入两次。
+    Prompt,
+}
+
+/// CLI 密码校验：只拒绝空字符串与仅空白，不设长度下限。
 ///
 /// # Errors
 ///
-/// `username` `trim` 后为空、`plain_password` 为空、密码哈希失败或数据库读写失败时返回错误。
-pub async fn create_admin(
+/// 密码为空或仅含空白字符时返回错误。
+pub fn validate_cli_password(password: &str) -> Result<(), String> {
+    if password.trim().is_empty() {
+        return Err("password must not be empty".to_owned());
+    }
+    Ok(())
+}
+
+/// 决定首次启动时的 `root` 密码来源，优先级为命令行参数、环境变量、终端交互。
+///
+/// 高优先级来源提供空值或仅空白时直接报错，不继续回落到后续来源。
+///
+/// # Errors
+///
+/// 命令行参数或环境变量为空/仅空白，或既未提供两者且标准输入不是终端时返回错误。
+pub fn decide_root_password(
+    arg: Option<&str>,
+    env: Option<&str>,
+    stdin_is_terminal: bool,
+) -> Result<RootPasswordPlan, String> {
+    if let Some(value) = arg {
+        if value.trim().is_empty() {
+            return Err("--root-passwd must not be empty".to_owned());
+        }
+        return Ok(RootPasswordPlan::Provided(value.to_owned()));
+    }
+    if let Some(value) = env {
+        if value.trim().is_empty() {
+            return Err(format!("{ROOT_PASSWORD_ENV} must not be empty"));
+        }
+        return Ok(RootPasswordPlan::Provided(value.to_owned()));
+    }
+    if stdin_is_terminal {
+        Ok(RootPasswordPlan::Prompt)
+    } else {
+        Err(format!(
+            "root account is not initialized; set {ROOT_PASSWORD_ENV} or run with a terminal"
+        ))
+    }
+}
+
+/// 两次读取隐藏输入的密码；两次不一致或密码为空/仅空白都返回错误。
+///
+/// `read` 让调用方注入读取实现，测试不必占用真实终端。
+///
+/// # Errors
+///
+/// 读取失败、密码为空或仅空白、两次输入不一致时返回错误。
+pub fn prompt_new_password(
+    prompt: &str,
+    confirm_prompt: &str,
+    read: &mut dyn FnMut(&str) -> std::io::Result<String>,
+) -> Result<String, String> {
+    let first = read(prompt).map_err(|error| format!("failed to read password: {error}"))?;
+    let second =
+        read(confirm_prompt).map_err(|error| format!("failed to read password: {error}"))?;
+    validate_cli_password(&first)?;
+    if first != second {
+        return Err("passwords do not match".to_owned());
+    }
+    Ok(first)
+}
+
+/// 确保数据库中存在 `root` 账号；不存在时按优先级确定密码并创建。
+///
+/// 已存在时忽略环境变量且不提示输入；显式传入 `root_passwd` 则报错并提示改用
+/// `root passwd`。密码来源与终端读取分离，便于测试注入。
+///
+/// # Errors
+///
+/// `root` 已存在却显式传入 `root_passwd`、密码来源不可用或为空、交互输入失败、
+/// 密码哈希失败或数据库读写失败时返回错误。
+pub async fn ensure_root_initialized(
     pool: &SqlitePool,
-    username: &str,
-    plain_password: &str,
-) -> Result<CreateAdminOutcome, Box<dyn std::error::Error>> {
-    let username = username.trim();
-    if username.is_empty() {
-        return Err("username must not be empty".into());
-    }
-    if plain_password.is_empty() {
-        return Err("password must not be empty".into());
-    }
-    if store::count_members(pool).await? > 0 {
-        return Ok(CreateAdminOutcome::MembersExist);
+    root_passwd: Option<&str>,
+    env_password: Option<&str>,
+    stdin_is_terminal: bool,
+    read_password: &mut dyn FnMut(&str) -> std::io::Result<String>,
+) -> Result<RootInitOutcome, Box<dyn std::error::Error>> {
+    if store::find_member_by_role(pool, Role::Root)
+        .await?
+        .is_some()
+    {
+        if root_passwd.is_some() {
+            return Err(
+                "root account already exists; use `home_storage root passwd` to reset the password"
+                    .into(),
+            );
+        }
+        return Ok(RootInitOutcome::AlreadyExists);
     }
 
-    let hash = password::hash_password(plain_password)?;
-    // 成员的 id 用随机 32 字节的 base64url 形态；文件用时间有序的 ULID 形态（见 `ids::new_id`，#19）。
+    let plain_password = match decide_root_password(root_passwd, env_password, stdin_is_terminal)? {
+        RootPasswordPlan::Provided(value) => value,
+        RootPasswordPlan::Prompt => prompt_new_password(
+            "Enter new root password: ",
+            "Confirm root password: ",
+            read_password,
+        )?,
+    };
+
+    let hash = password::hash_password(&plain_password)?;
     let id = token::generate()?;
-    store::create_member(pool, &id, username, &hash, true, clock::now_ms()).await?;
-    Ok(CreateAdminOutcome::Created)
+    store::create_member(pool, &id, ROOT_USERNAME, &hash, Role::Root, clock::now_ms()).await?;
+    Ok(RootInitOutcome::Created)
+}
+
+/// 重置 `root` 密码：更新哈希、清除禁用状态并撤销 `root` 的全部会话。
+///
+/// # Errors
+///
+/// 密码为空或仅空白、`root` 不存在、密码哈希失败或数据库读写失败时返回错误。
+pub async fn reset_root_password(
+    pool: &SqlitePool,
+    plain_password: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    validate_cli_password(plain_password)?;
+    let Some(root) = store::find_member_by_role(pool, Role::Root).await? else {
+        return Err("root account does not exist".into());
+    };
+    let hash = password::hash_password(plain_password)?;
+    store::reset_member_password(pool, &root.id, &hash).await?;
+    store::revoke_member_sessions(pool, &root.id, None, clock::now_ms()).await?;
+    Ok(())
 }
 
 /// 把数据库快照传到对象存储，返回上传的 key。
@@ -220,17 +359,76 @@ pub async fn backup_database(
     Ok(key)
 }
 
-fn read_password_from_stdin() -> Result<String, String> {
+/// `root passwd` 的密码输入方式。
+#[derive(Debug, PartialEq, Eq)]
+pub enum RootPasswdSource<'a> {
+    /// `--passwd` 直接提供。
+    Flag(&'a str),
+    /// 从标准输入读一行。
+    Stdin,
+    /// 从终端交互输入两次。
+    Prompt,
+}
+
+/// 选择 `root passwd` 的输入方式。
+///
+/// 同时传 `--password-stdin` 与 `--passwd`，或标准输入不是终端且未传任何输入参数，
+/// 都属于用法错误。
+///
+/// # Errors
+///
+/// 输入参数互斥或缺少可用输入来源时返回错误说明。
+pub fn select_root_passwd_source<'a>(
+    password_stdin: bool,
+    passwd: Option<&'a str>,
+    stdin_is_terminal: bool,
+) -> Result<RootPasswdSource<'a>, String> {
+    if password_stdin && passwd.is_some() {
+        return Err("--password-stdin and --passwd are mutually exclusive".to_owned());
+    }
+    if password_stdin {
+        return Ok(RootPasswdSource::Stdin);
+    }
+    if let Some(value) = passwd {
+        return Ok(RootPasswdSource::Flag(value));
+    }
+    if stdin_is_terminal {
+        Ok(RootPasswdSource::Prompt)
+    } else {
+        Err(
+            "missing password input: pass --password-stdin or --passwd when stdin is not a terminal"
+                .to_owned(),
+        )
+    }
+}
+
+#[derive(Debug)]
+enum StdinPasswordError {
+    Io(std::io::Error),
+    Empty,
+}
+
+fn password_from_stdin_line(line: &str) -> Result<String, StdinPasswordError> {
+    let password = if let Some(rest) = line.strip_suffix("\r\n") {
+        rest
+    } else if let Some(rest) = line.strip_suffix('\n') {
+        rest
+    } else {
+        line
+    };
+    if password.trim().is_empty() {
+        return Err(StdinPasswordError::Empty);
+    }
+    Ok(password.to_owned())
+}
+
+fn read_password_from_stdin() -> Result<String, StdinPasswordError> {
     let mut line = String::new();
     std::io::stdin()
         .lock()
         .read_line(&mut line)
-        .map_err(|error| format!("failed to read stdin: {error}"))?;
-    let password = line.trim_end_matches(['\r', '\n']).to_owned();
-    if password.is_empty() {
-        return Err("password must not be empty".to_owned());
-    }
-    Ok(password)
+        .map_err(StdinPasswordError::Io)?;
+    password_from_stdin_line(&line)
 }
 
 /// 执行非服务子命令，返回退出码。
@@ -239,7 +437,7 @@ fn read_password_from_stdin() -> Result<String, String> {
 pub async fn run_command(cli: &Cli, command: &Command) -> i32 {
     match command {
         Command::Config { action } => run_config(cli, action),
-        Command::Admin { action } => run_admin(cli, action).await,
+        Command::Root { action } => run_root(cli, action).await,
         Command::Backup => run_backup(cli).await,
     }
 }
@@ -380,23 +578,55 @@ fn run_config_check(cli: &Cli) -> i32 {
     }
 }
 
-async fn run_admin(cli: &Cli, action: &AdminAction) -> i32 {
-    let AdminAction::Create {
-        username,
+async fn run_root(cli: &Cli, action: &RootAction) -> i32 {
+    let RootAction::Passwd {
         password_stdin,
+        passwd,
     } = action;
-    if !password_stdin {
-        eprintln!("Must pass --password-stdin to read the password from stdin (keeps it out of shell history)");
-        eprintln!("Usage: home_storage admin create --username <name> --password-stdin");
-        return 2;
-    }
 
-    let plain_password = match read_password_from_stdin() {
-        Ok(password) => password,
+    let source = match select_root_passwd_source(
+        *password_stdin,
+        passwd.as_deref(),
+        std::io::stdin().is_terminal(),
+    ) {
+        Ok(source) => source,
         Err(message) => {
             eprintln!("{message}");
+            eprintln!("Usage: home_storage root passwd [--password-stdin | --passwd <PASSWORD>]");
             return 2;
         }
+    };
+
+    let plain_password = match source {
+        RootPasswdSource::Flag(value) => {
+            if let Err(message) = validate_cli_password(value) {
+                eprintln!("{message}");
+                return 1;
+            }
+            value.to_owned()
+        }
+        RootPasswdSource::Stdin => match read_password_from_stdin() {
+            Ok(password) => password,
+            Err(StdinPasswordError::Io(error)) => {
+                eprintln!("failed to read stdin: {error}");
+                return 2;
+            }
+            Err(StdinPasswordError::Empty) => {
+                eprintln!("password must not be empty");
+                return 1;
+            }
+        },
+        RootPasswdSource::Prompt => match prompt_new_password(
+            "Enter new root password: ",
+            "Confirm root password: ",
+            &mut |prompt| rpassword::prompt_password(prompt),
+        ) {
+            Ok(password) => password,
+            Err(message) => {
+                eprintln!("{message}");
+                return 1;
+            }
+        },
     };
 
     let base = match config::load_base_config(&cli.config_path(), &cli.overrides()) {
@@ -415,17 +645,13 @@ async fn run_admin(cli: &Cli, action: &AdminAction) -> i32 {
         }
     };
 
-    match create_admin(&pool, username, &plain_password).await {
-        Ok(CreateAdminOutcome::Created) => {
-            println!("Created admin: {username}");
+    match reset_root_password(&pool, &plain_password).await {
+        Ok(()) => {
+            println!("Root password updated; all root sessions revoked");
             0
         }
-        Ok(CreateAdminOutcome::MembersExist) => {
-            eprintln!("Members already exist; refusing to create another admin. Log in with an existing member.");
-            1
-        }
         Err(error) => {
-            eprintln!("Failed to create admin: {error}");
+            eprintln!("Failed to reset root password: {error}");
             1
         }
     }
@@ -476,7 +702,7 @@ async fn run_backup(cli: &Cli) -> i32 {
 mod tests {
     use super::*;
     use crate::auth::password;
-    use clap::Parser;
+    use crate::domain::Role;
 
     async fn pool() -> SqlitePool {
         let pool = db::connect_with("sqlite::memory:", 1).await.unwrap();
@@ -484,10 +710,33 @@ mod tests {
         pool
     }
 
+    async fn seed_root(pool: &SqlitePool, plain_password: &str) -> store::Member {
+        let hash = password::hash_password(plain_password).unwrap();
+        store::create_member(pool, "root", "root", &hash, Role::Root, 0)
+            .await
+            .unwrap();
+        store::find_member_by_username(pool, "root")
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    fn cli_with_path(path: PathBuf) -> Cli {
+        Cli {
+            config: Some(path),
+            bind: None,
+            data_dir: None,
+            log_level: None,
+            root_passwd: None,
+            command: None,
+        }
+    }
+
     #[test]
     fn bare_invocation_uses_default_config_path() {
         let cli = Cli::try_parse_from(["home_storage"]).unwrap();
         assert_eq!(cli.command, None);
+        assert_eq!(cli.root_passwd, None);
         assert_eq!(
             cli.config_path(),
             PathBuf::from(config::DEFAULT_CONFIG_PATH)
@@ -544,7 +793,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_config_init_admin_create_and_backup() {
+    fn parses_config_init_root_passwd_and_backup() {
         let init = Cli::try_parse_from(["home_storage", "config", "init", "--force"]).unwrap();
         assert_eq!(
             init.command,
@@ -576,27 +825,65 @@ mod tests {
             })
         );
 
-        let create = Cli::try_parse_from([
-            "home_storage",
-            "admin",
-            "create",
-            "--username",
-            "mom",
-            "--password-stdin",
-        ])
-        .unwrap();
+        let passwd =
+            Cli::try_parse_from(["home_storage", "root", "passwd", "--passwd", "newpass"]).unwrap();
         assert_eq!(
-            create.command,
-            Some(Command::Admin {
-                action: AdminAction::Create {
-                    username: "mom".to_owned(),
+            passwd.command,
+            Some(Command::Root {
+                action: RootAction::Passwd {
+                    password_stdin: false,
+                    passwd: Some("newpass".to_owned()),
+                }
+            })
+        );
+
+        let stdin =
+            Cli::try_parse_from(["home_storage", "root", "passwd", "--password-stdin"]).unwrap();
+        assert_eq!(
+            stdin.command,
+            Some(Command::Root {
+                action: RootAction::Passwd {
                     password_stdin: true,
+                    passwd: None,
                 }
             })
         );
 
         let backup = Cli::try_parse_from(["home_storage", "backup"]).unwrap();
         assert_eq!(backup.command, Some(Command::Backup));
+    }
+
+    #[test]
+    fn root_passwd_top_level_flag_conflicts_with_subcommands() {
+        let cli = Cli::try_parse_from(["home_storage", "--root-passwd", "initialpass"]).unwrap();
+        assert_eq!(cli.command, None);
+        assert_eq!(cli.root_passwd.as_deref(), Some("initialpass"));
+
+        assert!(Cli::try_parse_from([
+            "home_storage",
+            "--root-passwd",
+            "initialpass",
+            "config",
+            "check",
+        ])
+        .is_err());
+        assert!(Cli::try_parse_from([
+            "home_storage",
+            "config",
+            "check",
+            "--root-passwd",
+            "initialpass",
+        ])
+        .is_err());
+        assert!(Cli::try_parse_from([
+            "home_storage",
+            "root",
+            "passwd",
+            "--password-stdin",
+            "--passwd",
+            "x",
+        ])
+        .is_err());
     }
 
     #[test]
@@ -614,13 +901,7 @@ mod tests {
         if let Some(parent) = path.parent() {
             let _ = std::fs::remove_dir_all(parent);
         }
-        let cli = Cli {
-            config: Some(path.clone()),
-            bind: None,
-            data_dir: None,
-            log_level: None,
-            command: None,
-        };
+        let cli = cli_with_path(path.clone());
 
         assert_eq!(run_config_init(&cli, false, None), 0);
         assert!(path.exists());
@@ -643,23 +924,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let config_path = dir.join("config.toml");
         let env_path = dir.join("home-storage.env");
-        let cli = Cli {
-            config: Some(config_path.clone()),
-            bind: None,
-            data_dir: None,
-            log_level: None,
-            command: None,
-        };
+        let cli = cli_with_path(config_path.clone());
 
         assert_eq!(run_config_init(&cli, false, Some(&env_path)), 0);
         assert_eq!(
             std::fs::read_to_string(&config_path).unwrap(),
             config::default_config_toml()
         );
-        assert_eq!(
-            std::fs::read_to_string(&env_path).unwrap(),
-            config::default_env_file()
-        );
+        let env_text = std::fs::read_to_string(&env_path).unwrap();
+        assert_eq!(env_text, config::default_env_file());
+        assert!(env_text.contains("# HS_ROOT_PASSWORD="), "{env_text}");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -684,39 +958,333 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn creates_the_first_admin_and_it_can_authenticate() {
+    async fn initial_root_uses_argument_over_environment() {
         let pool = pool().await;
-        let outcome = create_admin(&pool, "mom", "secret").await.unwrap();
-        assert_eq!(outcome, CreateAdminOutcome::Created);
+        let mut prompted = false;
+        let outcome =
+            ensure_root_initialized(&pool, Some("argpass"), Some("envpass"), true, &mut |_| {
+                prompted = true;
+                Ok("promptpass".to_owned())
+            })
+            .await
+            .unwrap();
+        assert_eq!(outcome, RootInitOutcome::Created);
+        assert!(!prompted);
 
-        let member = store::find_member_by_username(&pool, "mom")
+        let root = store::find_member_by_username(&pool, "root")
             .await
             .unwrap()
-            .expect("member should exist");
-        assert!(member.is_admin);
-        assert!(password::verify_password("secret", &member.password_hash));
+            .expect("root should exist");
+        assert_eq!(root.username, "root");
+        assert_eq!(root.role, Role::Root);
+        assert!(password::verify_password("argpass", &root.password_hash));
+        assert!(!password::verify_password("envpass", &root.password_hash));
     }
 
     #[tokio::test]
-    async fn refuses_when_members_already_exist() {
+    async fn initial_root_uses_environment_when_no_argument() {
         let pool = pool().await;
-        create_admin(&pool, "mom", "secret").await.unwrap();
-        let outcome = create_admin(&pool, "dad", "other").await.unwrap();
-        assert_eq!(outcome, CreateAdminOutcome::MembersExist);
-        assert!(
-            store::find_member_by_username(&pool, "dad")
-                .await
-                .unwrap()
-                .is_none(),
-            "no member should be written on refusal"
+        let outcome = ensure_root_initialized(&pool, None, Some("envpass"), true, &mut |_| {
+            panic!("prompt must not be used when env password is set")
+        })
+        .await
+        .unwrap();
+        assert_eq!(outcome, RootInitOutcome::Created);
+        let root = store::find_member_by_role(&pool, Role::Root)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(password::verify_password("envpass", &root.password_hash));
+    }
+
+    #[tokio::test]
+    async fn initial_root_prompts_twice_on_terminal() {
+        let pool = pool().await;
+        let mut prompts = Vec::new();
+        let outcome = ensure_root_initialized(&pool, None, None, true, &mut |prompt| {
+            prompts.push(prompt.to_owned());
+            Ok("promptpass".to_owned())
+        })
+        .await
+        .unwrap();
+        assert_eq!(outcome, RootInitOutcome::Created);
+        assert_eq!(prompts.len(), 2);
+        let root = store::find_member_by_role(&pool, Role::Root)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(password::verify_password("promptpass", &root.password_hash));
+    }
+
+    #[tokio::test]
+    async fn initial_root_prompt_mismatch_or_blank_fails_without_retry() {
+        let pool = pool().await;
+        let mut values = ["first", "second"].into_iter();
+        let error = ensure_root_initialized(&pool, None, None, true, &mut |_| {
+            Ok(values.next().unwrap().to_owned())
+        })
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("match"), "{error}");
+        assert!(store::find_member_by_role(&pool, Role::Root)
+            .await
+            .unwrap()
+            .is_none());
+
+        let mut blank = ["   ", "   "].into_iter();
+        let error = ensure_root_initialized(&pool, None, None, true, &mut |_| {
+            Ok(blank.next().unwrap().to_owned())
+        })
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("empty"), "{error}");
+        assert!(store::find_member_by_role(&pool, Role::Root)
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn initial_root_blank_sources_do_not_fall_back() {
+        let pool = pool().await;
+        let error = ensure_root_initialized(&pool, Some("   "), Some("envpass"), true, &mut |_| {
+            panic!("must not prompt after blank argument")
+        })
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("--root-passwd"), "{error}");
+        assert!(store::find_member_by_role(&pool, Role::Root)
+            .await
+            .unwrap()
+            .is_none());
+
+        let error = ensure_root_initialized(&pool, None, Some("   "), true, &mut |_| {
+            panic!("must not prompt after blank environment")
+        })
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains(ROOT_PASSWORD_ENV), "{error}");
+        assert!(store::find_member_by_role(&pool, Role::Root)
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn initial_root_non_tty_without_sources_fails_with_hint() {
+        let pool = pool().await;
+        let error = ensure_root_initialized(&pool, None, None, false, &mut |_| {
+            panic!("must not prompt when stdin is not a terminal")
+        })
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains(ROOT_PASSWORD_ENV), "{error}");
+    }
+
+    #[tokio::test]
+    async fn initial_root_accepts_any_non_blank_password() {
+        let pool = pool().await;
+        ensure_root_initialized(&pool, None, Some("x"), false, &mut |_| {
+            panic!("must not prompt")
+        })
+        .await
+        .unwrap();
+        let root = store::find_member_by_role(&pool, Role::Root)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(password::verify_password("x", &root.password_hash));
+    }
+
+    #[tokio::test]
+    async fn existing_root_ignores_environment_and_prompt() {
+        let pool = pool().await;
+        seed_root(&pool, "oldpass").await;
+        let outcome = ensure_root_initialized(&pool, None, Some("newenvpass"), true, &mut |_| {
+            panic!("must not prompt when root already exists")
+        })
+        .await
+        .unwrap();
+        assert_eq!(outcome, RootInitOutcome::AlreadyExists);
+        let root = store::find_member_by_username(&pool, "root")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(password::verify_password("oldpass", &root.password_hash));
+        assert!(!password::verify_password(
+            "newenvpass",
+            &root.password_hash
+        ));
+
+        let outcome = ensure_root_initialized(&pool, None, Some("   "), false, &mut |_| {
+            panic!("must not prompt")
+        })
+        .await
+        .unwrap();
+        assert_eq!(outcome, RootInitOutcome::AlreadyExists);
+    }
+
+    #[tokio::test]
+    async fn existing_root_rejects_explicit_argument_with_hint() {
+        let pool = pool().await;
+        seed_root(&pool, "oldpass").await;
+        let error = ensure_root_initialized(&pool, Some("newargpass"), None, false, &mut |_| {
+            panic!("must not prompt")
+        })
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("root passwd"), "{error}");
+        let root = store::find_member_by_username(&pool, "root")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(password::verify_password("oldpass", &root.password_hash));
+    }
+
+    #[tokio::test]
+    async fn root_passwd_source_selection_and_usage_errors() {
+        assert!(matches!(
+            select_root_passwd_source(true, None, false),
+            Ok(RootPasswdSource::Stdin)
+        ));
+        assert_eq!(
+            select_root_passwd_source(false, Some("secret"), false).unwrap(),
+            RootPasswdSource::Flag("secret")
         );
+        assert_eq!(
+            select_root_passwd_source(false, None, true).unwrap(),
+            RootPasswdSource::Prompt
+        );
+        assert!(select_root_passwd_source(true, Some("secret"), true).is_err());
+        let error = select_root_passwd_source(false, None, false).unwrap_err();
+        assert!(error.contains("--password-stdin"), "{error}");
+    }
+
+    #[test]
+    fn stdin_password_strips_only_trailing_newlines_and_preserves_spaces() {
+        assert_eq!(password_from_stdin_line(" secret ").unwrap(), " secret ");
+        assert_eq!(
+            password_from_stdin_line(" secret \r\n").unwrap(),
+            " secret "
+        );
+        assert_eq!(password_from_stdin_line("pass\n").unwrap(), "pass");
+        assert_eq!(password_from_stdin_line("pass\r\n").unwrap(), "pass");
+        assert_eq!(password_from_stdin_line("pass\r").unwrap(), "pass\r");
+        assert!(matches!(
+            password_from_stdin_line("   \r\n"),
+            Err(StdinPasswordError::Empty)
+        ));
+        assert!(matches!(
+            password_from_stdin_line(""),
+            Err(StdinPasswordError::Empty)
+        ));
     }
 
     #[tokio::test]
-    async fn rejects_blank_credentials() {
+    async fn reset_root_password_updates_hash_clears_disability_and_revokes_sessions() {
         let pool = pool().await;
-        assert!(create_admin(&pool, "  ", "secret").await.is_err());
-        assert!(create_admin(&pool, "mom", "").await.is_err());
+        let root = seed_root(&pool, "oldpass").await;
+        let now = clock::now_ms();
+        store::set_member_disabled(&pool, &root.id, true, now)
+            .await
+            .unwrap();
+        let token_hash = token::hash_hex("root-session");
+        store::create_session(&pool, &token_hash, &root.id, now, None)
+            .await
+            .unwrap();
+        assert!(store::find_active_session(&pool, &token_hash, now)
+            .await
+            .unwrap()
+            .is_some());
+
+        reset_root_password(&pool, "newpass").await.unwrap();
+
+        let updated = store::find_member_by_username(&pool, "root")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(updated.disabled_at.is_none());
+        assert_eq!(updated.role, Role::Root);
+        assert!(password::verify_password("newpass", &updated.password_hash));
+        assert!(!password::verify_password(
+            "oldpass",
+            &updated.password_hash
+        ));
+        assert!(store::find_active_session(&pool, &token_hash, now)
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn reset_root_password_rejects_blank_and_missing_root() {
+        let pool = pool().await;
+        let error = reset_root_password(&pool, "newpass").await.unwrap_err();
+        assert!(error.to_string().contains("does not exist"), "{error}");
+
+        seed_root(&pool, "oldpass").await;
+        for blank in ["", "   "] {
+            let error = reset_root_password(&pool, blank).await.unwrap_err();
+            assert!(error.to_string().contains("empty"), "{error}");
+        }
+        let root = store::find_member_by_username(&pool, "root")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(password::verify_password("oldpass", &root.password_hash));
+    }
+
+    #[tokio::test]
+    async fn run_root_passwd_uses_base_config_and_resets_password() {
+        let dir = std::env::temp_dir().join(format!("hs-root-passwd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let config_path = dir.join("config.toml");
+        std::fs::write(
+            &config_path,
+            r#"
+[oss]
+bucket = "media-home-storage"
+endpoint = "https://b.oss-cn-chengdu.aliyuncs.com"
+region = "cn-chengdu"
+
+[media]
+host = "media.example.com"
+
+[http]
+web_origin = "https://hs.example.com"
+"#,
+        )
+        .unwrap();
+        let data_dir = dir.join("data");
+        let pool = open_database(&data_dir).await.unwrap();
+        seed_root(&pool, "oldpass").await;
+        pool.close().await;
+
+        let cli = Cli {
+            config: Some(config_path),
+            bind: None,
+            data_dir: Some(data_dir.clone()),
+            log_level: None,
+            root_passwd: None,
+            command: Some(Command::Root {
+                action: RootAction::Passwd {
+                    password_stdin: false,
+                    passwd: Some("newpass".to_owned()),
+                },
+            }),
+        };
+        let code = run_command(&cli, cli.command.as_ref().unwrap()).await;
+        assert_eq!(code, 0);
+
+        let pool = db::connect_file(&data_dir.join(DB_FILE), 1).await.unwrap();
+        let root = store::find_member_by_username(&pool, "root")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(password::verify_password("newpass", &root.password_hash));
+        pool.close().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

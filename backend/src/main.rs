@@ -4,9 +4,9 @@
 
 #![deny(missing_docs)]
 
+use std::io::IsTerminal;
 use std::sync::Arc;
 
-use clap::Parser;
 use home_storage_backend::config;
 use home_storage_backend::objects::oss::OssStore;
 use home_storage_backend::objects::unavailable::UnavailableStore;
@@ -17,7 +17,10 @@ use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
 async fn main() {
-    let cli = cli::Cli::parse();
+    let cli = match cli::Cli::try_parse_from(std::env::args_os()) {
+        Ok(cli) => cli,
+        Err(error) => error.exit(),
+    };
     let code = match cli.command.as_ref() {
         Some(command) => cli::run_command(&cli, command).await,
         None => run_server(&cli).await,
@@ -49,6 +52,29 @@ async fn run_server(cli: &cli::Cli) -> i32 {
             return 1;
         }
     };
+
+    let root_password_env = match std::env::var(cli::ROOT_PASSWORD_ENV) {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        // 非 UTF-8 按提供了空密码处理：root 已存在时直接忽略，启动流程不受影响。
+        Err(std::env::VarError::NotUnicode(_)) => Some(String::new()),
+    };
+    match cli::ensure_root_initialized(
+        &pool,
+        cli.root_passwd.as_deref(),
+        root_password_env.as_deref(),
+        std::io::stdin().is_terminal(),
+        &mut |prompt| rpassword::prompt_password(prompt),
+    )
+    .await
+    {
+        Ok(cli::RootInitOutcome::Created) => tracing::info!("created initial root account"),
+        Ok(cli::RootInitOutcome::AlreadyExists) => {}
+        Err(error) => {
+            tracing::error!(%error, "failed to initialize root account");
+            return 1;
+        }
+    }
 
     // 对象存储走真实实现；构造失败才退回「明确失败」的实现，而不是悄悄换成内存版。
     let store: Arc<dyn ObjectStore> = match OssStore::new(

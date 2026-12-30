@@ -161,7 +161,7 @@ mod tests {
     async fn pool() -> SqlitePool {
         let pool = db::connect_with("sqlite::memory:", 1).await.unwrap();
         db::migrate(&pool).await.unwrap();
-        store::create_member(&pool, "m1", "mom", "hash", false, 0)
+        store::create_member(&pool, "m1", "mom", "hash", crate::domain::Role::User, 0)
             .await
             .unwrap();
         pool

@@ -7,6 +7,7 @@ use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, SqlitePool};
 
 use crate::auth::session_rules;
+use crate::domain::Role;
 
 /// 成员记录（`members` 表的一行）。带 `password_hash`，不能直接序列化返回给前端。
 #[derive(Debug, Clone)]
@@ -17,8 +18,8 @@ pub struct Member {
     pub username: String,
     /// 口令哈希，永不返回给客户端。
     pub password_hash: String,
-    /// 是否管理员；管理接口据此授权。
-    pub is_admin: bool,
+    /// 成员角色；权限模型与授权都以此为准。
+    pub role: Role,
     /// 禁用时间（毫秒 epoch）；`None` 表示可正常登录。
     pub disabled_at: Option<i64>,
 }
@@ -41,7 +42,8 @@ fn member_from_row(row: &SqliteRow) -> Member {
         id: row.get("id"),
         username: row.get("username"),
         password_hash: row.get("password_hash"),
-        is_admin: row.get::<i64, _>("is_admin") != 0,
+        role: Role::parse(&row.get::<String, _>("role"))
+            .expect("members.role must be root, admin, or user"),
         disabled_at: row.get("disabled_at"),
     }
 }
@@ -56,7 +58,7 @@ pub async fn find_member_by_username(
     username: &str,
 ) -> Result<Option<Member>, sqlx::Error> {
     let row = sqlx::query(
-        "SELECT id, username, password_hash, is_admin, disabled_at
+        "SELECT id, username, password_hash, role, disabled_at
            FROM members WHERE username = ?",
     )
     .bind(username)
@@ -72,7 +74,7 @@ pub async fn find_member_by_username(
 /// 数据库查询失败时返回 `sqlx::Error`。
 pub async fn find_member_by_id(pool: &SqlitePool, id: &str) -> Result<Option<Member>, sqlx::Error> {
     let row = sqlx::query(
-        "SELECT id, username, password_hash, is_admin, disabled_at
+        "SELECT id, username, password_hash, role, disabled_at
            FROM members WHERE id = ?",
     )
     .bind(id)
@@ -81,15 +83,23 @@ pub async fn find_member_by_id(pool: &SqlitePool, id: &str) -> Result<Option<Mem
     Ok(row.as_ref().map(member_from_row))
 }
 
-/// 统计成员总数（含已禁用成员），用于判断是否已初始化首个管理员。
+/// 按角色查成员；用于判断 `root` 是否已初始化。角色不唯一，取最早创建的一条。
 ///
 /// # Errors
 ///
 /// 数据库查询失败时返回 `sqlx::Error`。
-pub async fn count_members(pool: &SqlitePool) -> Result<i64, sqlx::Error> {
-    sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM members")
-        .fetch_one(pool)
-        .await
+pub async fn find_member_by_role(
+    pool: &SqlitePool,
+    role: Role,
+) -> Result<Option<Member>, sqlx::Error> {
+    let row = sqlx::query(
+        "SELECT id, username, password_hash, role, disabled_at
+           FROM members WHERE role = ? ORDER BY created_at ASC, id ASC LIMIT 1",
+    )
+    .bind(role.as_str())
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.as_ref().map(member_from_row))
 }
 
 /// 查成员登录名，用于上传者展示。成员不存在时返回 `Ok(None)`。
@@ -114,17 +124,17 @@ pub async fn create_member(
     id: &str,
     username: &str,
     password_hash: &str,
-    is_admin: bool,
+    role: Role,
     now_ms: i64,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO members (id, username, password_hash, is_admin, created_at)
+        "INSERT INTO members (id, username, password_hash, role, created_at)
          VALUES (?, ?, ?, ?, ?)",
     )
     .bind(id)
     .bind(username)
     .bind(password_hash)
-    .bind(i64::from(is_admin))
+    .bind(role.as_str())
     .bind(now_ms)
     .execute(pool)
     .await?;
@@ -718,7 +728,7 @@ pub async fn upsert_thumb(
 /// 数据库查询失败时返回 `sqlx::Error`。
 pub async fn list_members(pool: &SqlitePool) -> Result<Vec<Member>, sqlx::Error> {
     let rows = sqlx::query(
-        "SELECT id, username, password_hash, is_admin, disabled_at
+        "SELECT id, username, password_hash, role, disabled_at
            FROM members ORDER BY created_at ASC, id ASC",
     )
     .fetch_all(pool)
@@ -726,22 +736,9 @@ pub async fn list_members(pool: &SqlitePool) -> Result<Vec<Member>, sqlx::Error>
     Ok(rows.iter().map(member_from_row).collect())
 }
 
-/// 还能登录的管理员数量。用来挡住「把最后一个管理员禁用掉」。
-///
-/// # Errors
-///
-/// 数据库查询失败时返回 `sqlx::Error`。
-pub async fn count_active_admins(pool: &SqlitePool) -> Result<i64, sqlx::Error> {
-    sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM members WHERE is_admin = 1 AND disabled_at IS NULL",
-    )
-    .fetch_one(pool)
-    .await
-}
-
 /// 启用或禁用成员：`disabled` 为真写入 `disabled_at = now_ms`，否则清空。
 ///
-/// 返回 `false` 表示成员不存在。是否允许禁用最后一个管理员由调用方用 [`count_active_admins`] 把关。
+/// 返回 `false` 表示成员不存在。
 ///
 /// # Errors
 ///
@@ -777,6 +774,45 @@ pub async fn update_member_password(
         .bind(id)
         .execute(pool)
         .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+/// 修改成员角色，返回 `false` 表示成员不存在。
+///
+/// # Errors
+///
+/// 角色值非法（CHECK 约束）或数据库更新失败时返回 `sqlx::Error`。
+pub async fn update_member_role(
+    pool: &SqlitePool,
+    id: &str,
+    role: Role,
+) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query("UPDATE members SET role = ? WHERE id = ?")
+        .bind(role.as_str())
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+/// 离线重置密码并同时清除禁用状态，返回 `false` 表示成员不存在。
+///
+/// 改密后撤销旧会话由调用方调用 [`revoke_member_sessions`] 完成，这里不做。
+///
+/// # Errors
+///
+/// 数据库更新失败时返回 `sqlx::Error`。
+pub async fn reset_member_password(
+    pool: &SqlitePool,
+    id: &str,
+    password_hash: &str,
+) -> Result<bool, sqlx::Error> {
+    let result =
+        sqlx::query("UPDATE members SET password_hash = ?, disabled_at = NULL WHERE id = ?")
+            .bind(password_hash)
+            .bind(id)
+            .execute(pool)
+            .await?;
     Ok(result.rows_affected() > 0)
 }
 
@@ -833,7 +869,7 @@ mod tests {
     #[tokio::test]
     async fn username_lookup_is_case_insensitive() {
         let pool = pool().await;
-        create_member(&pool, "m1", "Mom", "hash", false, 0)
+        create_member(&pool, "m1", "Mom", "hash", Role::User, 0)
             .await
             .unwrap();
         assert!(find_member_by_username(&pool, "mom")
@@ -849,10 +885,10 @@ mod tests {
     #[tokio::test]
     async fn duplicate_username_is_rejected() {
         let pool = pool().await;
-        create_member(&pool, "m1", "mom", "hash", false, 0)
+        create_member(&pool, "m1", "mom", "hash", Role::User, 0)
             .await
             .unwrap();
-        assert!(create_member(&pool, "m2", "MOM", "hash", false, 0)
+        assert!(create_member(&pool, "m2", "MOM", "hash", Role::User, 0)
             .await
             .is_err());
     }
@@ -860,7 +896,7 @@ mod tests {
     #[tokio::test]
     async fn session_lifecycle() {
         let pool = pool().await;
-        create_member(&pool, "m1", "mom", "hash", false, 0)
+        create_member(&pool, "m1", "mom", "hash", Role::User, 0)
             .await
             .unwrap();
         create_session(&pool, "h1", "m1", 1_000, Some("ua"))
@@ -886,7 +922,7 @@ mod tests {
     #[tokio::test]
     async fn touch_pushes_expiry_forward() {
         let pool = pool().await;
-        create_member(&pool, "m1", "mom", "hash", false, 0)
+        create_member(&pool, "m1", "mom", "hash", Role::User, 0)
             .await
             .unwrap();
         create_session(&pool, "h1", "m1", 0, None).await.unwrap();

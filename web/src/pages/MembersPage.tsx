@@ -17,7 +17,7 @@ import {
   revokeMemberSessions,
   updateMember,
 } from '../api/client'
-import type { Member, MemberInfo } from '../api/types'
+import type { Member, MemberInfo, Role } from '../api/types'
 import { Avatar } from '../components/Avatar'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { Dialog } from '../components/Dialog'
@@ -27,6 +27,14 @@ import { Spinner } from '../components/Spinner'
 import { useToast } from '../components/Toast'
 import { cn } from '../utils/cn'
 import { userMessage } from '../utils/errors'
+import {
+  assignableRoles,
+  canAssignRole,
+  canChangeRole,
+  canManageTarget,
+  canRevokeSessions,
+  roleLabel,
+} from '../utils/roles'
 
 interface Props {
   member: Member
@@ -117,6 +125,27 @@ export default function MembersPage({ member, onChanged, onSignOut }: Props) {
         }
       },
     })
+  }
+
+  async function changeRole(target: MemberInfo, nextRole: Role) {
+    if (busyId) return
+    if (
+      !canChangeRole(member.role, target.role) ||
+      !canAssignRole(member.role, nextRole)
+    ) {
+      return
+    }
+    setBusyId(target.id)
+    try {
+      const updated = await updateMember(target.id, { role: nextRole })
+      replaceMember(updated)
+      toast.success(`已将「${target.username}」设为${roleLabel(nextRole)}`)
+      onChanged()
+    } catch (cause) {
+      toast.error('没能修改角色', userMessage(cause, '请稍后重试'))
+    } finally {
+      setBusyId(null)
+    }
   }
 
   function requestRevokeSessions(target: MemberInfo) {
@@ -212,6 +241,10 @@ export default function MembersPage({ member, onChanged, onSignOut }: Props) {
           {members.map((entry) => {
             const self = entry.id === member.id
             const rowBusy = busyId === entry.id
+            const manageable = canManageTarget(member.role, entry.role)
+            const revocable = canRevokeSessions(member.role, entry.role, self)
+            const roleChangeable = canChangeRole(member.role, entry.role)
+            const nextRole: Role = entry.role === 'admin' ? 'user' : 'admin'
             return (
               <li
                 key={entry.id}
@@ -232,12 +265,23 @@ export default function MembersPage({ member, onChanged, onSignOut }: Props) {
                           当前账号
                         </span>
                       ) : null}
-                      {entry.is_admin ? (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-accent-soft px-2 py-0.5 text-[11px] font-medium text-accent-soft-ink">
-                          <ShieldCheck aria-hidden="true" className="size-3" />
-                          管理员
+                      {entry.role === 'user' ? (
+                        <span className="rounded-full bg-surface-2 px-2 py-0.5 text-[11px] font-medium text-ink-muted">
+                          {roleLabel(entry.role)}
                         </span>
-                      ) : null}
+                      ) : (
+                        <span
+                          className={cn(
+                            'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium',
+                            entry.role === 'root'
+                              ? 'bg-accent-soft text-accent-soft-ink'
+                              : 'bg-warn-soft text-warn-soft-ink',
+                          )}
+                        >
+                          <ShieldCheck aria-hidden="true" className="size-3" />
+                          {roleLabel(entry.role)}
+                        </span>
+                      )}
                       {entry.disabled ? (
                         <span className="rounded-full bg-danger-soft px-2 py-0.5 text-[11px] font-medium text-danger-soft-ink">
                           已停用
@@ -256,53 +300,75 @@ export default function MembersPage({ member, onChanged, onSignOut }: Props) {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5">
-                  {!self ? (
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-secondary"
-                      onClick={() => setResetTarget(entry)}
-                      disabled={rowBusy}
-                    >
-                      <KeyRound aria-hidden="true" className="size-3.5" />
-                      重置密码
-                    </button>
+                  {manageable ? (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-secondary"
+                        onClick={() => setResetTarget(entry)}
+                        disabled={rowBusy}
+                      >
+                        <KeyRound aria-hidden="true" className="size-3.5" />
+                        重置密码
+                      </button>
+
+                      {entry.disabled ? (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-secondary"
+                          onClick={() => void enableMember(entry)}
+                          disabled={rowBusy}
+                        >
+                          {rowBusy ? (
+                            <Spinner />
+                          ) : (
+                            <CheckCircle2 aria-hidden="true" className="size-3.5" />
+                          )}
+                          启用
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-danger-ghost"
+                          onClick={() => requestDisable(entry)}
+                          disabled={rowBusy}
+                        >
+                          <Ban aria-hidden="true" className="size-3.5" />
+                          停用
+                        </button>
+                      )}
+
+                      {roleChangeable ? (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-secondary"
+                          onClick={() => void changeRole(entry, nextRole)}
+                          disabled={rowBusy}
+                        >
+                          {rowBusy ? (
+                            <Spinner />
+                          ) : nextRole === 'admin' ? (
+                            <ShieldCheck aria-hidden="true" className="size-3.5" />
+                          ) : (
+                            <Users aria-hidden="true" className="size-3.5" />
+                          )}
+                          {nextRole === 'admin' ? '设为管理员' : '设为家人'}
+                        </button>
+                      ) : null}
+                    </>
                   ) : null}
 
-                  {entry.disabled ? (
+                  {revocable ? (
                     <button
                       type="button"
                       className="btn btn-sm btn-secondary"
-                      onClick={() => void enableMember(entry)}
+                      onClick={() => requestRevokeSessions(entry)}
                       disabled={rowBusy}
                     >
-                      {rowBusy ? (
-                        <Spinner />
-                      ) : (
-                        <CheckCircle2 aria-hidden="true" className="size-3.5" />
-                      )}
-                      启用
+                      <LogOut aria-hidden="true" className="size-3.5" />
+                      {self ? '退出其它设备' : '退出所有设备'}
                     </button>
-                  ) : (
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-danger-ghost"
-                      onClick={() => requestDisable(entry)}
-                      disabled={rowBusy}
-                    >
-                      <Ban aria-hidden="true" className="size-3.5" />
-                      停用
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-secondary"
-                    onClick={() => requestRevokeSessions(entry)}
-                    disabled={rowBusy}
-                  >
-                    <LogOut aria-hidden="true" className="size-3.5" />
-                    {self ? '退出其它设备' : '退出所有设备'}
-                  </button>
+                  ) : null}
                 </div>
               </li>
             )
@@ -312,6 +378,7 @@ export default function MembersPage({ member, onChanged, onSignOut }: Props) {
 
       <CreateMemberDialog
         open={createOpen}
+        actorRole={member.role}
         onClose={() => setCreateOpen(false)}
         onCreated={(created) => {
           setMembers((prev) => [...prev, created])
@@ -347,10 +414,12 @@ export default function MembersPage({ member, onChanged, onSignOut }: Props) {
 
 function CreateMemberDialog({
   open,
+  actorRole,
   onClose,
   onCreated,
 }: {
   open: boolean
+  actorRole: Role
   onClose: () => void
   onCreated: (member: MemberInfo) => void
 }) {
@@ -358,16 +427,17 @@ function CreateMemberDialog({
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
-  const [isAdmin, setIsAdmin] = useState(false)
+  const [role, setRole] = useState<Role>('user')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const roles = assignableRoles(actorRole)
 
   useEffect(() => {
     if (open) {
       setUsername('')
       setPassword('')
       setConfirmPassword('')
-      setIsAdmin(false)
+      setRole('user')
       setError(null)
     }
   }, [open])
@@ -391,10 +461,11 @@ function CreateMemberDialog({
     setBusy(true)
     setError(null)
     try {
+      const roleToCreate = canAssignRole(actorRole, role) ? role : 'user'
       const created = await createMember({
         username: trimmed,
         password,
-        is_admin: isAdmin,
+        role: roleToCreate,
       })
       onCreated(created)
     } catch (cause) {
@@ -475,20 +546,43 @@ function CreateMemberDialog({
           />
         </div>
 
-        <label className="flex items-start gap-2.5 rounded-xl border border-line bg-surface-2/50 p-3">
-          <input
-            type="checkbox"
-            checked={isAdmin}
-            onChange={(event) => setIsAdmin(event.target.checked)}
-            className="mt-0.5 size-4 shrink-0"
-          />
-          <span className="min-w-0">
-            <span className="block text-sm font-medium text-ink">设为管理员</span>
-            <span className="mt-0.5 block text-xs leading-5 text-ink-muted">
-              管理员可以管理家人账号，并清理回收站里的文件。
-            </span>
-          </span>
-        </label>
+        {roles.length > 1 ? (
+          <fieldset className="space-y-1.5">
+            <legend className="field-label">角色</legend>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {roles.map((option) => {
+                const id = `member-role-${option}`
+                return (
+                  <label
+                    key={option}
+                    htmlFor={id}
+                    className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-line p-3 transition-colors hover:bg-surface-2/60 has-[:checked]:border-accent has-[:checked]:bg-accent-soft/40"
+                  >
+                    <input
+                      id={id}
+                      type="radio"
+                      name="member-role"
+                      value={option}
+                      checked={role === option}
+                      onChange={() => setRole(option)}
+                      className="mt-0.5 size-4 shrink-0"
+                    />
+                    <span className="min-w-0">
+                      <span className="block text-sm font-medium text-ink">
+                        {roleLabel(option)}
+                      </span>
+                      <span className="mt-0.5 block text-xs leading-5 text-ink-muted">
+                        {option === 'admin'
+                          ? '管理员可以管理家人账号，并清理回收站里的文件。'
+                          : '可以上传、浏览和恢复照片和视频。'}
+                      </span>
+                    </span>
+                  </label>
+                )
+              })}
+            </div>
+          </fieldset>
+        ) : null}
 
         {error ? (
           <p

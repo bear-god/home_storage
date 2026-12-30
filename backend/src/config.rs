@@ -203,6 +203,10 @@ pub fn default_env_file() -> String {
         text.push_str(name);
         text.push_str("=\n");
     }
+    text.push_str(
+        "\n# 可选：仅在首次启动创建 root 账号时使用，创建后可删除本行。\n\
+         # HS_ROOT_PASSWORD=\n",
+    );
     text
 }
 
@@ -694,6 +698,7 @@ mod tests {
                 "missing {line}: {text}"
             );
         }
+        assert!(text.contains("# HS_ROOT_PASSWORD="), "{text}");
     }
 
     fn valid_config_file() -> FileConfig {
