@@ -44,16 +44,14 @@ export HS_ROOT_PASSWORD=change-me
 # 3. 校验配置文件（类似 nginx -t）
 cargo run -- --config ./home-storage.toml config check
 
-# 4. 启动后端（数据库没有 root 时按 HS_ROOT_PASSWORD 创建）
+# 4. 启动后端
 cargo run -- --config ./home-storage.toml
 
-# 5. 启动前端（另开终端）
+# 5. 启动前端
 cd web
 npm ci
 npm run dev
 ```
-
-首次启动时若未设置 `HS_ROOT_PASSWORD` 且标准输入是终端，会提示隐藏输入两次 root 密码；两者都不可用时启动失败并提示设置 `HS_ROOT_PASSWORD`。数据库中已有 `root` 后，启动时忽略该变量且不再提示输入。忘记 `root` 密码时，可在服务器上重置：
 
 ```bash
 # 交互输入两次新密码；或加 --password-stdin 从标准输入读取一行

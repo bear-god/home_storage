@@ -46,8 +46,6 @@ chmod 600 deploy/home-storage.env
 | `HS_CDN_AUTH_KEY` | 媒体读 URL 的签名密钥，与边缘鉴权配置一致 |
 | `HS_ROOT_PASSWORD` | 可选：仅首次启动创建 `root` 账号时的初始密码，创建后可删除 |
 
-三个必填变量缺失或为空时，启动与 `config check` 会一次性列出并返回非 0。首次启动前可取消 `deploy/home-storage.env` 中 `HS_ROOT_PASSWORD` 的注释并填写初始密码；`root` 创建后可删除该行。
-
 ## 构建镜像与准备数据目录
 
 ```bash
@@ -76,7 +74,7 @@ curl -sS http://127.0.0.1:8080/api/healthz
 
 ## root 账号初始化与密码重置
 
-数据库中没有 `root` 账号时，首次启动会创建超级管理员账号 `root`：优先使用 `HS_ROOT_PASSWORD`，未设置且标准输入是终端时提示隐藏输入两次；既没有环境变量也不是终端时启动失败并提示设置 `HS_ROOT_PASSWORD`。服务完成 `root` 初始化后才监听端口。`root` 创建后启动时忽略该环境变量，可从 `deploy/home-storage.env` 删除。
+数据库中没有 `root` 账号时，首次启动会创建超级管理员账号 `root`：优先使用 `HS_ROOT_PASSWORD`。
 
 忘记 `root` 密码时，在服务器上重置：
 
@@ -88,7 +86,7 @@ docker compose run --rm -i app root passwd
 docker compose run --rm -T app root passwd --password-stdin < /path/to/password.txt
 ```
 
-`root passwd` 只加载基础配置，不要求对象存储与 CDN 密钥；成功后更新密码、清除 `root` 的禁用状态并撤销其全部现有会话。`root` 也可登录后在设置页通过当前密码修改自己的密码。
+`root passwd` 只加载基础配置，不要求对象存储与 CDN 密钥；成功后更新密码。`root` 也可登录后在设置页通过当前密码修改自己的密码。
 
 ## 更新镜像
 
