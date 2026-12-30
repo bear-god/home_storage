@@ -10,6 +10,64 @@
 
 use std::fmt;
 
+/// 成员角色。权限从高到低为超级管理员、管理员、家人。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    /// 超级管理员，用户名固定为 `root`，不可通过成员管理接口创建、停用或降级。
+    Root,
+    /// 管理员，可管理家人账号并清理回收站。
+    Admin,
+    /// 家人，普通家庭成员。
+    User,
+}
+
+impl Role {
+    /// 与数据库 `members.role` 取值一一对应的稳定字符串（全小写）。
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Role::Root => "root",
+            Role::Admin => "admin",
+            Role::User => "user",
+        }
+    }
+
+    /// 从数据库或接口里的字符串还原，未知值返回 `None`。
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "root" => Some(Role::Root),
+            "admin" => Some(Role::Admin),
+            "user" => Some(Role::User),
+            _ => None,
+        }
+    }
+
+    /// 解析成员管理接口可分配的角色：只接受 `admin` 与 `user`，拒绝 `root` 与未知值。
+    pub fn parse_assignable(raw: &str) -> Option<Self> {
+        match Self::parse(raw) {
+            Some(Role::Root) | None => None,
+            Some(role) => Some(role),
+        }
+    }
+
+    /// 是否拥有管理能力（成员管理与回收站清理）。
+    pub const fn can_manage(self) -> bool {
+        matches!(self, Role::Admin | Role::Root)
+    }
+
+    /// 操作者能否管理目标角色：超级管理员可管理管理员与家人，管理员只能管理家人。
+    pub const fn can_manage_target(self, target: Role) -> bool {
+        matches!(
+            (self, target),
+            (Role::Root, Role::Admin | Role::User) | (Role::Admin, Role::User)
+        )
+    }
+
+    /// 是否为超级管理员。
+    pub const fn is_root(self) -> bool {
+        matches!(self, Role::Root)
+    }
+}
+
 /// 一条记录的阶段。`Active` 是唯一对成员可见的阶段。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
@@ -183,6 +241,32 @@ mod tests {
             assert_eq!(Status::parse(status.as_str()), Some(status));
         }
         assert_eq!(Status::parse("nope"), None);
+    }
+
+    #[test]
+    fn role_strings_round_trip_and_assignable_excludes_root() {
+        for role in [Role::Root, Role::Admin, Role::User] {
+            assert_eq!(Role::parse(role.as_str()), Some(role));
+        }
+        assert_eq!(Role::parse("superuser"), None);
+        assert_eq!(Role::parse_assignable("root"), None);
+        assert_eq!(Role::parse_assignable("admin"), Some(Role::Admin));
+        assert_eq!(Role::parse_assignable("user"), Some(Role::User));
+        assert_eq!(Role::parse_assignable("bogus"), None);
+        assert!(Role::Root.can_manage());
+        assert!(Role::Admin.can_manage());
+        assert!(!Role::User.can_manage());
+        assert!(Role::Root.can_manage_target(Role::Admin));
+        assert!(Role::Root.can_manage_target(Role::User));
+        assert!(!Role::Root.can_manage_target(Role::Root));
+        assert!(Role::Admin.can_manage_target(Role::User));
+        assert!(!Role::Admin.can_manage_target(Role::Admin));
+        assert!(!Role::Admin.can_manage_target(Role::Root));
+        for target in [Role::Root, Role::Admin, Role::User] {
+            assert!(!Role::User.can_manage_target(target));
+        }
+        assert!(Role::Root.is_root());
+        assert!(!Role::Admin.is_root());
     }
 
     #[test]

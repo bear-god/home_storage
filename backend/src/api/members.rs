@@ -14,6 +14,7 @@ use crate::api::auth::{require_admin, require_session};
 use crate::api::{ApiError, AppState};
 use crate::auth::{password, token};
 use crate::clock;
+use crate::domain::Role;
 use crate::store;
 
 /// 密码最短长度；需求未规定下限，8 是平衡安全与可用性的默认值。
@@ -36,9 +37,9 @@ pub struct CreateMemberBody {
     pub username: String,
     /// 初始密码明文；至少 8 个字符，入库前做 argon2 哈希。
     pub password: String,
-    /// 是否管理员；缺省为 `false`。
+    /// 要分配的角色（`admin` 或 `user`）；缺省为 `user`。
     #[serde(default)]
-    pub is_admin: bool,
+    pub role: Option<String>,
 }
 
 /// 编辑成员请求体；字段均可省略，只更新出现的字段。
@@ -48,6 +49,8 @@ pub struct UpdateMemberBody {
     pub disabled: Option<bool>,
     /// 管理员重置该成员的密码；设置后会撤销其全部会话，且不保留当前会话。
     pub password: Option<String>,
+    /// 要切换到的角色（`admin` 或 `user`）。
+    pub role: Option<String>,
 }
 
 /// 当前成员改密请求体。
@@ -63,9 +66,13 @@ fn member_json(member: &store::Member) -> Value {
     json!({
         "id": member.id,
         "username": member.username,
-        "is_admin": member.is_admin,
+        "role": member.role.as_str(),
         "disabled": member.disabled_at.is_some(),
     })
+}
+
+fn parse_assignable_role(raw: &str) -> Result<Role, ApiError> {
+    Role::parse_assignable(raw).ok_or_else(|| ApiError::bad_request("invalid_role", "invalid role"))
 }
 
 fn validate_username(raw: &str) -> Result<String, ApiError> {
@@ -109,11 +116,11 @@ async fn verify_in_background(raw: String, stored: String) -> Result<bool, ApiEr
         .map_err(|_| ApiError::internal("password verification task failed"))
 }
 
-/// 管理员列出全部成员（含已禁用）；响应由 `member_json` 显式挑字段，绝不返回密码哈希。
+/// 管理员及以上列出全部成员（含已禁用）；响应由 `member_json` 显式挑字段，绝不返回密码哈希。
 ///
 /// # Errors
 ///
-/// 未登录（401）、非管理员（403）或数据库查询失败（500）时返回 [`ApiError`]。
+/// 未登录（401）、管理员以下角色（403）或数据库查询失败（500）时返回 [`ApiError`]。
 pub async fn list_members(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -125,19 +132,27 @@ pub async fn list_members(
     })))
 }
 
-/// 管理员创建成员：校验用户名与密码、哈希后写库，返回 `201` 与新成员 JSON。
+/// 管理员及以上创建成员：校验用户名、密码与角色后写库，返回 `201` 与新成员 JSON。
 ///
 /// # Errors
 ///
-/// 未登录（401）、非管理员（403）、用户名或密码非法（400 `invalid_username` /
-/// `weak_password`）、用户名已存在（409 `username_taken`）、哈希、id 生成或数据库失败（500）时
-/// 返回 [`ApiError`]。
+/// 未登录（401）、权限不足（403：管理员创建管理员）、角色非法或为 `root`
+/// （400 `invalid_role`）、用户名或密码非法（400 `invalid_username` / `weak_password`）、
+/// 用户名已存在（409 `username_taken`）、哈希、id 生成或数据库失败（500）时返回 [`ApiError`]。
 pub async fn create_member(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(body): Json<CreateMemberBody>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
-    require_admin(&state, &headers).await?;
+    let (_, actor) = require_admin(&state, &headers).await?;
+
+    let role = match body.role.as_deref() {
+        None => Role::User,
+        Some(raw) => parse_assignable_role(raw)?,
+    };
+    if !actor.role.can_manage_target(role) {
+        return Err(ApiError::forbidden());
+    }
 
     let username = validate_username(&body.username)?;
     validate_password(&body.password)?;
@@ -155,16 +170,7 @@ pub async fn create_member(
     let hash = hash_in_background(body.password).await?;
     let id = token::generate().map_err(|_| ApiError::internal("failed to generate id"))?;
 
-    match store::create_member(
-        &state.db,
-        &id,
-        &username,
-        &hash,
-        body.is_admin,
-        clock::now_ms(),
-    )
-    .await
-    {
+    match store::create_member(&state.db, &id, &username, &hash, role, clock::now_ms()).await {
         Ok(()) => {}
         // 并发建号时先查后插会漏，靠 UNIQUE 约束兜底。
         Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
@@ -183,12 +189,13 @@ pub async fn create_member(
     Ok((StatusCode::CREATED, Json(member_json(&member))))
 }
 
-/// 管理员修改成员：禁用/启用与重置密码，可同时生效；禁用或重置密码都会撤销目标成员的全部会话。
+/// 管理员及以上修改成员：禁用/启用、重置密码与切换角色；禁用或重置密码会撤销目标成员的全部会话，
+/// 角色变更不撤销会话。`admin` 只能修改 `user`，`root` 不可被修改。
 ///
 /// # Errors
 ///
-/// 未登录（401）、非管理员（403）、目标不存在（404）、禁用最后一个可用管理员
-/// （409 `last_admin`）、新密码过短（400 `weak_password`）或哈希、数据库失败（500）时
+/// 未登录（401）、权限不足（403）、目标不存在（404）、角色非法或为 `root`
+/// （400 `invalid_role`）、新密码过短（400 `weak_password`）或哈希、数据库失败（500）时
 /// 返回 [`ApiError`]。
 pub async fn update_member(
     State(state): State<AppState>,
@@ -196,26 +203,28 @@ pub async fn update_member(
     Path(id): Path<String>,
     Json(body): Json<UpdateMemberBody>,
 ) -> Result<Json<Value>, ApiError> {
-    require_admin(&state, &headers).await?;
+    let (_, actor) = require_admin(&state, &headers).await?;
 
     let target = store::find_member_by_id(&state.db, &id)
         .await?
         .ok_or_else(ApiError::not_found)?;
 
+    if !actor.role.can_manage_target(target.role) {
+        return Err(ApiError::forbidden());
+    }
+
+    let role_update = match body.role.as_deref() {
+        Some(raw) => Some(parse_assignable_role(raw)?),
+        None => None,
+    };
+
+    if role_update.is_some() && !actor.role.is_root() {
+        return Err(ApiError::forbidden());
+    }
+
     let now = clock::now_ms();
 
     if let Some(disabled) = body.disabled {
-        if disabled && target.is_admin && target.disabled_at.is_none() {
-            // 禁用自己是可以的——前提是还有另一个可用管理员。
-            // 否则后台会变成没人能进。
-            let remaining = store::count_active_admins(&state.db).await?;
-            if remaining <= 1 {
-                return Err(ApiError::conflict(
-                    "last_admin",
-                    "cannot disable the last active admin",
-                ));
-            }
-        }
         store::set_member_disabled(&state.db, &target.id, disabled, now).await?;
         if disabled {
             // `require_session` 已经会查 `disabled_at`，这里再撤一次是为了
@@ -232,19 +241,24 @@ pub async fn update_member(
         store::revoke_member_sessions(&state.db, &target.id, None, now).await?;
     }
 
+    if let Some(role) = role_update {
+        store::update_member_role(&state.db, &target.id, role).await?;
+    }
+
     let updated = store::find_member_by_id(&state.db, &target.id)
         .await?
         .ok_or_else(ApiError::not_found)?;
     Ok(Json(member_json(&updated)))
 }
 
-/// 管理员撤销目标成员的全部会话；目标是操作者本人时保留当前这条会话。
+/// 管理员及以上撤销目标成员的全部会话；目标是操作者本人时保留当前这条会话。
+/// 撤销他人时 `root` 可操作 `admin` 与 `user`，`admin` 只能操作 `user`。
 ///
 /// 响应 `{"revoked": n}` 中 `n` 是本次实际被撤销的会话数。
 ///
 /// # Errors
 ///
-/// 未登录（401）、非管理员（403）、目标不存在（404）或数据库更新失败（500）时返回 [`ApiError`]。
+/// 未登录（401）、权限不足（403）、目标不存在（404）或数据库更新失败（500）时返回 [`ApiError`]。
 pub async fn revoke_sessions(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -255,6 +269,10 @@ pub async fn revoke_sessions(
     let target = store::find_member_by_id(&state.db, &id)
         .await?
         .ok_or_else(ApiError::not_found)?;
+
+    if target.id != actor.id && !actor.role.can_manage_target(target.role) {
+        return Err(ApiError::forbidden());
+    }
 
     // 让自己下线时保留当前这条，否则请求成功了你却已经被踢出去，很怪。
     let keep = if target.id == actor.id {
@@ -302,6 +320,7 @@ pub async fn change_password(
 mod tests {
     use super::*;
     use crate::api::test_state;
+    use crate::auth::password;
     use axum::body::Body;
     use axum::http::Request;
     use http_body_util::BodyExt;
@@ -309,31 +328,61 @@ mod tests {
 
     struct Ctx {
         state: AppState,
+        root_token: String,
         admin_token: String,
-        admin_id: String,
+        user_token: String,
     }
 
     async fn setup() -> Ctx {
         let (state, _store) = test_state().await;
-        let hash = password::hash_password("adminpass").unwrap();
-        store::create_member(&state.db, "admin", "root", &hash, true, 0)
+        for (index, (id, username, role, plain)) in [
+            ("root", "root", Role::Root, "rootpass"),
+            ("admin", "admin", Role::Admin, "adminpass"),
+            ("kid", "kid", Role::User, "kidpass"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let hash = password::hash_password(plain).unwrap();
+            store::create_member(&state.db, id, username, &hash, role, index as i64)
+                .await
+                .unwrap();
+            let token = format!("{id}-token");
+            store::create_session(
+                &state.db,
+                &token::hash_hex(&token),
+                id,
+                clock::now_ms(),
+                None,
+            )
             .await
             .unwrap();
-        let admin_token = "admin-token";
+        }
+        Ctx {
+            state,
+            root_token: "root-token".to_owned(),
+            admin_token: "admin-token".to_owned(),
+            user_token: "kid-token".to_owned(),
+        }
+    }
+
+    async fn add_session(ctx: &Ctx, member_id: &str, plain_token: &str) {
         store::create_session(
-            &state.db,
-            &token::hash_hex(admin_token),
-            "admin",
+            &ctx.state.db,
+            &token::hash_hex(plain_token),
+            member_id,
             clock::now_ms(),
             None,
         )
         .await
         .unwrap();
-        Ctx {
-            state,
-            admin_token: admin_token.to_owned(),
-            admin_id: "admin".to_owned(),
-        }
+    }
+
+    async fn add_member(ctx: &Ctx, id: &str, username: &str, role: Role) {
+        let hash = password::hash_password("password1").unwrap();
+        store::create_member(&ctx.state.db, id, username, &hash, role, 0)
+            .await
+            .unwrap();
     }
 
     async fn request(
@@ -369,88 +418,185 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn non_admin_cannot_touch_member_endpoints() {
+    async fn user_cannot_touch_member_endpoints() {
         let ctx = setup().await;
-        let hash = password::hash_password("memberpass").unwrap();
-        store::create_member(&ctx.state.db, "m1", "kid", &hash, false, 0)
-            .await
-            .unwrap();
-        let kid_token = "kid-token";
-        store::create_session(
-            &ctx.state.db,
-            &token::hash_hex(kid_token),
-            "m1",
-            clock::now_ms(),
-            None,
-        )
-        .await
-        .unwrap();
-
-        let (status, body) = request(&ctx, "GET", "/api/members", Some(kid_token), None).await;
-        assert_eq!(status, StatusCode::FORBIDDEN);
-        assert_eq!(body["error"]["code"], "forbidden");
+        for (method, uri, body) in [
+            ("GET", "/api/members", None),
+            (
+                "POST",
+                "/api/members",
+                Some(json!({ "username": "nope", "password": "password1" })),
+            ),
+            (
+                "PATCH",
+                "/api/members/kid",
+                Some(json!({ "disabled": true })),
+            ),
+            ("POST", "/api/members/kid/sessions/revoke", None),
+        ] {
+            let (status, body) = request(&ctx, method, uri, Some(&ctx.user_token), body).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}");
+            assert_eq!(body["error"]["code"], "forbidden");
+        }
     }
 
     #[tokio::test]
-    async fn list_never_returns_password_hashes() {
+    async fn list_returns_all_roles_and_never_password_hashes() {
         let ctx = setup().await;
         let (status, body) =
             request(&ctx, "GET", "/api/members", Some(&ctx.admin_token), None).await;
         assert_eq!(status, StatusCode::OK);
+        let items = body["items"].as_array().unwrap();
+        assert_eq!(items.len(), 3);
+        let roles: Vec<&str> = items
+            .iter()
+            .map(|item| item["role"].as_str().unwrap())
+            .collect();
+        assert_eq!(roles, ["root", "admin", "user"]);
+        assert!(items.iter().all(|item| item.get("is_admin").is_none()));
         let raw = body.to_string();
         assert!(!raw.contains("password_hash"), "{raw}");
         assert!(!raw.contains("$argon2"), "{raw}");
     }
 
     #[tokio::test]
-    async fn admin_creates_a_member_who_can_authenticate() {
+    async fn admin_can_only_create_user_members() {
         let ctx = setup().await;
         let (status, body) = request(
             &ctx,
             "POST",
             "/api/members",
             Some(&ctx.admin_token),
-            Some(json!({ "username": "mom", "password": "motherpass", "is_admin": false })),
+            Some(json!({ "username": "mom", "password": "motherpass" })),
         )
         .await;
         assert_eq!(status, StatusCode::CREATED);
         assert_eq!(body["username"], "mom");
+        assert_eq!(body["role"], "user");
         assert_eq!(body["disabled"], false);
 
         let created = store::find_member_by_username(&ctx.state.db, "mom")
             .await
             .unwrap()
             .unwrap();
+        assert_eq!(created.role, Role::User);
         assert!(password::verify_password(
             "motherpass",
             &created.password_hash
         ));
-    }
 
-    #[tokio::test]
-    async fn duplicate_username_is_rejected() {
-        let ctx = setup().await;
-        let body = json!({ "username": "mom", "password": "motherpass" });
         let (status, _) = request(
             &ctx,
             "POST",
             "/api/members",
             Some(&ctx.admin_token),
-            Some(body.clone()),
+            Some(json!({ "username": "dad", "password": "fatherpass", "role": "user" })),
         )
         .await;
         assert_eq!(status, StatusCode::CREATED);
 
-        let (status, payload) = request(
+        let (status, body) = request(
             &ctx,
             "POST",
             "/api/members",
             Some(&ctx.admin_token),
-            Some(body),
+            Some(json!({ "username": "boss", "password": "fatherpass", "role": "admin" })),
         )
         .await;
-        assert_eq!(status, StatusCode::CONFLICT);
-        assert_eq!(payload["error"]["code"], "username_taken");
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body["error"]["code"], "forbidden");
+
+        for invalid in ["root", "owner", ""] {
+            let (status, body) = request(
+                &ctx,
+                "POST",
+                "/api/members",
+                Some(&ctx.admin_token),
+                Some(json!({ "username": "badrole", "password": "fatherpass", "role": invalid })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "role={invalid}");
+            assert_eq!(body["error"]["code"], "invalid_role");
+        }
+    }
+
+    #[tokio::test]
+    async fn root_can_create_admins_and_users_but_never_root() {
+        let ctx = setup().await;
+        let (status, body) = request(
+            &ctx,
+            "POST",
+            "/api/members",
+            Some(&ctx.root_token),
+            Some(json!({ "username": "mom", "password": "motherpass", "role": "admin" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(body["role"], "admin");
+
+        let (status, body) = request(
+            &ctx,
+            "POST",
+            "/api/members",
+            Some(&ctx.root_token),
+            Some(json!({ "username": "dad", "password": "fatherpass" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(body["role"], "user");
+
+        for invalid in ["root", "superuser"] {
+            let (status, body) = request(
+                &ctx,
+                "POST",
+                "/api/members",
+                Some(&ctx.root_token),
+                Some(json!({ "username": "badrole", "password": "fatherpass", "role": invalid })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "role={invalid}");
+            assert_eq!(body["error"]["code"], "invalid_role");
+        }
+    }
+
+    #[tokio::test]
+    async fn duplicate_username_and_root_casing_are_rejected() {
+        let ctx = setup().await;
+        let (status, _body) = request(
+            &ctx,
+            "POST",
+            "/api/members",
+            Some(&ctx.root_token),
+            Some(json!({ "username": "mom", "password": "motherpass" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+
+        for name in ["mom", "MOM"] {
+            let (status, payload) = request(
+                &ctx,
+                "POST",
+                "/api/members",
+                Some(&ctx.root_token),
+                Some(json!({ "username": name, "password": "motherpass" })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CONFLICT, "{name}");
+            assert_eq!(payload["error"]["code"], "username_taken");
+        }
+
+        for name in ["root", "Root", "ROOT"] {
+            let (status, payload) = request(
+                &ctx,
+                "POST",
+                "/api/members",
+                Some(&ctx.root_token),
+                Some(json!({ "username": name, "password": "motherpass" })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CONFLICT, "{name}");
+            assert_eq!(payload["error"]["code"], "username_taken");
+        }
     }
 
     #[tokio::test]
@@ -461,7 +607,7 @@ mod tests {
             "POST",
             "/api/members",
             Some(&ctx.admin_token),
-            Some(json!({ "username": "kid", "password": "short" })),
+            Some(json!({ "username": "short", "password": "short" })),
         )
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -469,96 +615,336 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_last_admin_cannot_be_disabled() {
+    async fn root_cannot_be_updated_through_the_member_api() {
+        let ctx = setup().await;
+        for token in [&ctx.root_token, &ctx.admin_token] {
+            for body in [
+                json!({ "disabled": true }),
+                json!({ "password": "newrootpass" }),
+                json!({ "role": "user" }),
+                json!({ "role": "root" }),
+                json!({ "role": "bogus" }),
+            ] {
+                let (status, payload) = request(
+                    &ctx,
+                    "PATCH",
+                    "/api/members/root",
+                    Some(token),
+                    Some(body.clone()),
+                )
+                .await;
+                assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+                assert_eq!(payload["error"]["code"], "forbidden");
+            }
+        }
+        let root = store::find_member_by_id(&ctx.state.db, "root")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(root.role, Role::Root);
+        assert!(root.disabled_at.is_none());
+        assert!(password::verify_password("rootpass", &root.password_hash));
+    }
+
+    #[tokio::test]
+    async fn admin_cannot_manage_admins_or_root() {
+        let ctx = setup().await;
+        add_member(&ctx, "admin2", "admin2", Role::Admin).await;
+
+        for target in ["root", "admin", "admin2"] {
+            for body in [
+                json!({ "disabled": true }),
+                json!({ "password": "newpass123" }),
+                json!({ "role": "user" }),
+            ] {
+                let (status, payload) = request(
+                    &ctx,
+                    "PATCH",
+                    &format!("/api/members/{target}"),
+                    Some(&ctx.admin_token),
+                    Some(body),
+                )
+                .await;
+                assert_eq!(status, StatusCode::FORBIDDEN, "target={target}");
+                assert_eq!(payload["error"]["code"], "forbidden");
+            }
+        }
+
+        let (status, payload) = request(
+            &ctx,
+            "PATCH",
+            "/api/members/kid",
+            Some(&ctx.admin_token),
+            Some(json!({ "role": "admin" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(payload["error"]["code"], "forbidden");
+
+        let (status, payload) = request(
+            &ctx,
+            "PATCH",
+            "/api/members/kid",
+            Some(&ctx.admin_token),
+            Some(json!({ "role": "user" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(payload["error"]["code"], "forbidden");
+
+        let (status, payload) = request(
+            &ctx,
+            "PATCH",
+            "/api/members/kid",
+            Some(&ctx.admin_token),
+            Some(json!({ "role": "root" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(payload["error"]["code"], "invalid_role");
+    }
+
+    #[tokio::test]
+    async fn root_can_manage_admin_and_user_accounts() {
+        let ctx = setup().await;
+        add_member(&ctx, "admin2", "admin2", Role::Admin).await;
+
+        for target in ["admin", "admin2", "kid"] {
+            let (status, body) = request(
+                &ctx,
+                "PATCH",
+                &format!("/api/members/{target}"),
+                Some(&ctx.root_token),
+                Some(json!({ "disabled": true })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "target={target}");
+            assert_eq!(body["disabled"], true);
+
+            let (status, body) = request(
+                &ctx,
+                "PATCH",
+                &format!("/api/members/{target}"),
+                Some(&ctx.root_token),
+                Some(json!({ "disabled": false })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "target={target}");
+            assert_eq!(body["disabled"], false);
+        }
+
+        let (status, body) = request(
+            &ctx,
+            "PATCH",
+            "/api/members/kid",
+            Some(&ctx.root_token),
+            Some(json!({ "password": "newkidpass" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["role"], "user");
+        let kid = store::find_member_by_id(&ctx.state.db, "kid")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(password::verify_password("newkidpass", &kid.password_hash));
+    }
+
+    #[tokio::test]
+    async fn disabling_every_admin_succeeds_without_last_admin_protection() {
+        let ctx = setup().await;
+        add_member(&ctx, "admin2", "admin2", Role::Admin).await;
+        for target in ["admin", "admin2"] {
+            let (status, body) = request(
+                &ctx,
+                "PATCH",
+                &format!("/api/members/{target}"),
+                Some(&ctx.root_token),
+                Some(json!({ "disabled": true })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "target={target}");
+            assert_eq!(body["disabled"], true);
+        }
+        let (status, _) = request(&ctx, "GET", "/api/members", Some(&ctx.root_token), None).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn role_change_takes_effect_immediately_without_revoking_sessions() {
         let ctx = setup().await;
         let (status, body) = request(
             &ctx,
             "PATCH",
-            &format!("/api/members/{}", ctx.admin_id),
-            Some(&ctx.admin_token),
-            Some(json!({ "disabled": true })),
-        )
-        .await;
-        assert_eq!(status, StatusCode::CONFLICT);
-        assert_eq!(body["error"]["code"], "last_admin");
-    }
-
-    #[tokio::test]
-    async fn an_admin_can_be_disabled_when_another_remains() {
-        let ctx = setup().await;
-        let hash = password::hash_password("secondpass").unwrap();
-        store::create_member(&ctx.state.db, "admin2", "root2", &hash, true, 0)
-            .await
-            .unwrap();
-
-        let (status, _) = request(
-            &ctx,
-            "PATCH",
-            "/api/members/admin2",
-            Some(&ctx.admin_token),
-            Some(json!({ "disabled": true })),
+            "/api/members/admin",
+            Some(&ctx.root_token),
+            Some(json!({ "role": "user" })),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["role"], "user");
 
-        let disabled = store::find_member_by_id(&ctx.state.db, "admin2")
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(disabled.disabled_at.is_some());
-    }
-
-    #[tokio::test]
-    async fn disabling_a_member_invalidates_their_session() {
-        let ctx = setup().await;
-        let hash = password::hash_password("memberpass").unwrap();
-        store::create_member(&ctx.state.db, "m1", "kid", &hash, false, 0)
-            .await
-            .unwrap();
-        let kid_token = "kid-token";
-        store::create_session(
-            &ctx.state.db,
-            &token::hash_hex(kid_token),
-            "m1",
-            clock::now_ms(),
-            None,
-        )
-        .await
-        .unwrap();
-
-        let (status, _) = request(
-            &ctx,
-            "PATCH",
-            "/api/members/m1",
-            Some(&ctx.admin_token),
-            Some(json!({ "disabled": true })),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-
-        let (status, _) = request(&ctx, "GET", "/api/auth/me", Some(kid_token), None).await;
+        let (status, me) = request(&ctx, "GET", "/api/auth/me", Some(&ctx.admin_token), None).await;
+        assert_eq!(status, StatusCode::OK, "session must stay valid");
+        assert_eq!(me["role"], "user");
+        let (status, _) = request(&ctx, "GET", "/api/members", Some(&ctx.admin_token), None).await;
         assert_eq!(
             status,
-            StatusCode::UNAUTHORIZED,
-            "disabled member must lose access immediately"
+            StatusCode::FORBIDDEN,
+            "demoted member must lose admin access immediately"
         );
+
+        let (status, _) = request(
+            &ctx,
+            "PATCH",
+            "/api/members/admin",
+            Some(&ctx.root_token),
+            Some(json!({ "role": "admin" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = request(&ctx, "GET", "/api/members", Some(&ctx.admin_token), None).await;
+        assert_eq!(status, StatusCode::OK);
+
+        let (status, _) = request(
+            &ctx,
+            "PATCH",
+            "/api/members/kid",
+            Some(&ctx.root_token),
+            Some(json!({ "role": "admin" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = request(&ctx, "GET", "/api/members", Some(&ctx.user_token), None).await;
+        assert_eq!(status, StatusCode::OK);
+
+        let (status, body) = request(
+            &ctx,
+            "PATCH",
+            "/api/members/admin",
+            Some(&ctx.root_token),
+            Some(json!({ "role": "root" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"]["code"], "invalid_role");
     }
 
     #[tokio::test]
-    async fn changing_the_password_revokes_other_devices() {
+    async fn disabling_member_invalidates_their_session() {
         let ctx = setup().await;
+        let (status, _) = request(
+            &ctx,
+            "PATCH",
+            "/api/members/kid",
+            Some(&ctx.admin_token),
+            Some(json!({ "disabled": true })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
 
-        // 管理员给自己的账号开第二个会话，模拟「另一台设备」。
-        let other_token = "other-device";
-        store::create_session(
-            &ctx.state.db,
-            &token::hash_hex(other_token),
-            &ctx.admin_id,
-            clock::now_ms(),
+        let (status, _) = request(&ctx, "GET", "/api/auth/me", Some(&ctx.user_token), None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn resetting_password_revokes_all_target_sessions() {
+        let ctx = setup().await;
+        let (status, _) = request(
+            &ctx,
+            "PATCH",
+            "/api/members/kid",
+            Some(&ctx.admin_token),
+            Some(json!({ "password": "newkidpass" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = request(&ctx, "GET", "/api/auth/me", Some(&ctx.user_token), None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn self_revoke_keeps_current_session_for_admin_and_root() {
+        let ctx = setup().await;
+        add_session(&ctx, "admin", "admin-other").await;
+        add_session(&ctx, "root", "root-other").await;
+
+        for (id, token, other) in [
+            ("admin", &ctx.admin_token, "admin-other"),
+            ("root", &ctx.root_token, "root-other"),
+        ] {
+            let (status, body) = request(
+                &ctx,
+                "POST",
+                &format!("/api/members/{id}/sessions/revoke"),
+                Some(token),
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{id}");
+            assert_eq!(body["revoked"], 1, "{id}");
+            let (status, _) = request(&ctx, "GET", "/api/auth/me", Some(token), None).await;
+            assert_eq!(
+                status,
+                StatusCode::OK,
+                "current session must survive for {id}"
+            );
+            let (status, _) = request(&ctx, "GET", "/api/auth/me", Some(other), None).await;
+            assert_eq!(
+                status,
+                StatusCode::UNAUTHORIZED,
+                "other session revoked for {id}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn session_revocation_follows_role_hierarchy() {
+        let ctx = setup().await;
+        add_member(&ctx, "admin2", "admin2", Role::Admin).await;
+        add_session(&ctx, "admin2", "admin2-token").await;
+
+        for target in ["root", "admin2"] {
+            let (status, body) = request(
+                &ctx,
+                "POST",
+                &format!("/api/members/{target}/sessions/revoke"),
+                Some(&ctx.admin_token),
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "target={target}");
+            assert_eq!(body["error"]["code"], "forbidden");
+        }
+
+        let (status, body) = request(
+            &ctx,
+            "POST",
+            "/api/members/kid/sessions/revoke",
+            Some(&ctx.admin_token),
             None,
         )
-        .await
-        .unwrap();
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["revoked"], 1);
+
+        for target in ["admin", "admin2", "kid"] {
+            let (status, _) = request(
+                &ctx,
+                "POST",
+                &format!("/api/members/{target}/sessions/revoke"),
+                Some(&ctx.root_token),
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "root revoking {target}");
+        }
+    }
+
+    #[tokio::test]
+    async fn changing_password_revokes_other_devices_and_keeps_current() {
+        let ctx = setup().await;
+        add_session(&ctx, "admin", "admin-other").await;
 
         let (status, body) = request(
             &ctx,
@@ -581,45 +967,28 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::NO_CONTENT);
 
-        // 当前设备仍然可用
         let (status, _) = request(&ctx, "GET", "/api/auth/me", Some(&ctx.admin_token), None).await;
         assert_eq!(status, StatusCode::OK);
-
-        // 另一台设备被踢下线
-        let (status, _) = request(&ctx, "GET", "/api/auth/me", Some(other_token), None).await;
+        let (status, _) = request(&ctx, "GET", "/api/auth/me", Some("admin-other"), None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]
-    async fn admin_can_force_a_member_offline() {
+    async fn root_can_change_own_password_through_settings_flow() {
         let ctx = setup().await;
-        let hash = password::hash_password("memberpass").unwrap();
-        store::create_member(&ctx.state.db, "m1", "kid", &hash, false, 0)
-            .await
-            .unwrap();
-        let kid_token = "kid-token";
-        store::create_session(
-            &ctx.state.db,
-            &token::hash_hex(kid_token),
-            "m1",
-            clock::now_ms(),
-            None,
-        )
-        .await
-        .unwrap();
-
-        let (status, body) = request(
+        add_session(&ctx, "root", "root-other").await;
+        let (status, _) = request(
             &ctx,
             "POST",
-            "/api/members/m1/sessions/revoke",
-            Some(&ctx.admin_token),
-            None,
+            "/api/auth/password",
+            Some(&ctx.root_token),
+            Some(json!({ "current": "rootpass", "new": "newrootpass" })),
         )
         .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let (status, _) = request(&ctx, "GET", "/api/auth/me", Some(&ctx.root_token), None).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["revoked"], 1);
-
-        let (status, _) = request(&ctx, "GET", "/api/auth/me", Some(kid_token), None).await;
+        let (status, _) = request(&ctx, "GET", "/api/auth/me", Some("root-other"), None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 }

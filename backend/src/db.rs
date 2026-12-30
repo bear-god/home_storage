@@ -156,8 +156,8 @@ mod tests {
         migrate(&pool).await.expect("run migrations");
 
         sqlx::query(
-            "INSERT INTO members (id, username, password_hash, is_admin, created_at)
-             VALUES ('m1', 'mom', 'x', 0, 1)",
+            "INSERT INTO members (id, username, password_hash, role, created_at)
+             VALUES ('m1', 'mom', 'x', 'user', 1)",
         )
         .execute(&pool)
         .await
@@ -173,6 +173,21 @@ mod tests {
         .await;
 
         assert!(err.is_err(), "status CHECK was not enforced: {err:?}");
+    }
+
+    #[tokio::test]
+    async fn role_check_constraint_rejects_unknown_value() {
+        let pool = memory_pool().await;
+        migrate(&pool).await.expect("run migrations");
+
+        let err = sqlx::query(
+            "INSERT INTO members (id, username, password_hash, role, created_at)
+             VALUES ('m1', 'mom', 'x', 'owner', 1)",
+        )
+        .execute(&pool)
+        .await;
+
+        assert!(err.is_err(), "role CHECK was not enforced: {err:?}");
     }
 
     /// 文件路径打开方式必须真的落盘并可重复打开。

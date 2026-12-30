@@ -9,7 +9,7 @@ CREATE TABLE members (
     id            TEXT    PRIMARY KEY,
     username      TEXT    COLLATE NOCASE NOT NULL UNIQUE,
     password_hash TEXT    NOT NULL,
-    is_admin      INTEGER NOT NULL DEFAULT 0 CHECK (is_admin IN (0, 1)),
+    role          TEXT    NOT NULL DEFAULT 'user' CHECK (role IN ('root', 'admin', 'user')),
     created_at    INTEGER NOT NULL,
     disabled_at   INTEGER
 );

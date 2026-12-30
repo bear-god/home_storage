@@ -279,14 +279,14 @@ pub async fn restore_file(
     Ok(Json(json!({ "id": id, "deleted_at": Value::Null })))
 }
 
-/// 彻底删除文件（仅管理员）：依次删除缩略图对象、主对象与数据库行。
+/// 彻底删除文件（管理员及以上）：依次删除缩略图对象、主对象与数据库行。
 ///
 /// 对象删除失败会被忽略（`let _ = ...`），仍会删掉数据库行并返回 204，因此存储里可能
 /// 留下孤儿对象。缩略图行由外键级联随文件行一起删除。
 ///
 /// # Errors
 ///
-/// 未登录返回 401 `unauthenticated`；非管理员返回 403 `forbidden`；文件不存在返回
+/// 未登录返回 401 `unauthenticated`；管理员以下角色返回 403 `forbidden`；文件不存在返回
 /// 404 `not_found`；查询或删除数据库行失败返回 500 `internal`。
 pub async fn purge_file(
     State(state): State<AppState>,
@@ -356,7 +356,7 @@ mod tests {
     async fn setup() -> Ctx {
         let (state, store) = test_state().await;
         let hash = password::hash_password("secret").unwrap();
-        store::create_member(&state.db, "m1", "mom", &hash, true, 0)
+        store::create_member(&state.db, "m1", "mom", &hash, crate::domain::Role::Admin, 0)
             .await
             .unwrap();
         let token = "token";
@@ -534,7 +534,7 @@ mod tests {
         let ctx = setup().await;
         insert_file(&ctx, "f1", 1_000, None).await;
 
-        sqlx::query("UPDATE members SET is_admin = 0 WHERE id = 'm1'")
+        sqlx::query("UPDATE members SET role = 'user' WHERE id = 'm1'")
             .execute(&ctx.state.db)
             .await
             .unwrap();
@@ -560,6 +560,20 @@ mod tests {
             .await
             .unwrap()
             .is_none());
+    }
+
+    #[tokio::test]
+    async fn purge_is_available_to_root() {
+        let ctx = setup().await;
+        insert_file(&ctx, "f1", 1_000, None).await;
+        sqlx::query("UPDATE members SET role = 'root' WHERE id = 'm1'")
+            .execute(&ctx.state.db)
+            .await
+            .unwrap();
+
+        let (status, _) = post(&ctx, "/api/files/f1/purge", json!({})).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert!(!ctx.store.contains("originals/2026/12/f1"));
     }
 
     #[tokio::test]
