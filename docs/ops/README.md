@@ -2,14 +2,21 @@
 
 本目录记录 home_storage 的生产部署与日常运维。生产事实以 [production.md](./production.md) 为准。
 
+## 维护入口
+
+| 范围 | 入口 |
+|---|---|
+| 后端维护 | [operations.md](./operations.md)：配置维护、备份恢复、升级回滚、管理员密码重置、证书、限流、定时任务、密钥轮换、日志磁盘与巡检 |
+| 前端维护 | [frontend-oss-esa.md](./frontend-oss-esa.md)：静态构建、OSS Web 桶上传、ESA 回源/证书/缓存/压缩、发布回滚与验收 |
+
 ## 文档地图
 
 | 文档 | 用途 |
 |---|---|
 | [production.md](./production.md) | 生产事实的单一来源：拓扑、域名、桶、ECS、镜像、数据目录、配置与安全边界、待核对项 |
 | [deploy.md](./deploy.md) | 首次部署：云资源、ACR 构建、ECS、容器启动、宿主机反向代理对接、首个管理员与上线验收 |
-| [frontend-oss-esa.md](./frontend-oss-esa.md) | 前端静态构建、OSS Web 桶、ESA 回源/证书/缓存/压缩规则、发布回滚与验收 |
-| [operations.md](./operations.md) | 备份恢复、升级回滚、证书、限流、定时任务、密钥轮换、日志磁盘与巡检 |
+| [frontend-oss-esa.md](./frontend-oss-esa.md) | 前端构建、OSS Web 桶、ESA 回源/证书/缓存/压缩、发布回滚与验收 |
+| [operations.md](./operations.md) | 后端日常维护：配置维护、备份恢复、升级回滚、管理员密码重置、证书、限流、定时任务、密钥轮换、日志磁盘与巡检 |
 | [troubleshooting.md](./troubleshooting.md) | 按「现象 → 原因 → 排查 → 处理」组织的真实报错 |
 
 相关文档：

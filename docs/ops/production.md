@@ -1,6 +1,6 @@
 # 生产事实
 
-本页记录 2026-12-17 验收上线后的生产状态，是生产事实的单一来源。操作步骤见 [deploy.md](./deploy.md)、[frontend-oss-esa.md](./frontend-oss-esa.md)、[operations.md](./operations.md)、[troubleshooting.md](./troubleshooting.md)。真实密钥、账号 ID、ECS IP、ACR 命名空间以占位符表示。
+本页记录 2026-12-17 首次验收上线、2026-12-30 升级至 v0.1.1 后的生产状态，是生产事实的单一来源。操作步骤见 [deploy.md](./deploy.md)、[frontend-oss-esa.md](./frontend-oss-esa.md)、[operations.md](./operations.md)、[troubleshooting.md](./troubleshooting.md)。真实密钥、账号 ID、ECS IP、ACR 命名空间以占位符表示。
 
 ## 拓扑
 
@@ -14,7 +14,7 @@
 浏览器 ── JSON API ──────▶ hs-api.beargod.cool（DNS A → ECS）
                                    │ HTTPS 443
                                    ▼
-                         ECS 宿主机反向代理（工具由宿主机选择，TLS 由宿主机负责）
+                         ECS 宿主机 nginx（TLS 由宿主机负责）
                                    │ http://127.0.0.1:8080
                                    ▼
                          Docker 容器 app（Rust，SQLite 在 /data/home-storage）
@@ -30,7 +30,7 @@
 | 域名 | 用途 | 指向 | 证书 | 续期 |
 |---|---|---|---|---|
 | `hs.beargod.cool` | 前端静态站点 | 复用 ESA 站点 `beargod.cool`，回源 OSS Web 桶 | ESA 免费边缘证书 `*.beargod.cool` | ESA 在到期前 30 天自动续签 |
-| `hs-api.beargod.cool` | 后端 API | ECS 公网 IP 的 A 记录，宿主机负责 TLS 与反向代理 | 由宿主机侧管理 | 由宿主机侧负责 |
+| `hs-api.beargod.cool` | 后端 API | ECS 公网 IP 的 A 记录，宿主机 nginx 负责反向代理与 TLS | 位于 `/opt/home-storage/certs/api/` | 由宿主机侧负责 |
 | `media-home-storage.beargod.cool` | 媒体读路径 | ESA 边缘函数 `media-auth-a` → 私有 OSS | ESA 通配证书 `*.beargod.cool` | ESA 自动续期 |
 
 `*.beargod.cool` 覆盖一级子域名，不覆盖根域名 `beargod.cool` 与二级子域名。
@@ -55,7 +55,8 @@
 - 部署目录：`/opt/home-storage`，使用 Docker Compose，只运行 `app` 容器。
   - `docker-compose.yml` 默认把容器 8080 发布到宿主机 `127.0.0.1:8080`。
   - 非敏感配置来自 `deploy/home-storage.toml`，只读挂载到容器内默认路径 `/etc/home-storage/config.toml`。
-  - API 的反向代理与 TLS 由宿主机选择工具并管理：把 `https://hs-api.beargod.cool` 转发到 `127.0.0.1:8080`；证书、配置校验、重载与日志由宿主机侧负责。
+  - 宿主机 nginx 监听 80/443，把 `https://hs-api.beargod.cool` 转发到 `127.0.0.1:8080`；证书与私钥位于 `/opt/home-storage/certs/api/`（`fullchain.pem`、`privkey.pem`）。配置校验用 `sudo nginx -t`，重载用 `sudo systemctl reload nginx`。
+- `/opt/home-storage` 不是 git 仓库；服务器只保留运行时文件：`.env`、`docker-compose.yml`、`deploy/home-storage.toml`、`deploy/home-storage.env` 与 `certs/`。
 - 数据目录：宿主 `/data/home-storage`（属主 `10001:10001`）挂载到容器 `/var/lib/home-storage`；SQLite 数据库为 `home_storage.db`，使用 WAL 模式。
 - 容器内监听 `0.0.0.0:8080`；宿主机只在 `127.0.0.1:8080` 提供，不对外网放行。
 - Docker daemon `/etc/docker/daemon.json`：`json-file` 日志轮转（`max-size 10m`、`max-file 3`）与 ACR 专属镜像加速器 `registry-mirrors`。
@@ -66,6 +67,7 @@
 - 镜像仓库：阿里云 ACR 个人版，仓库名 `home-storage`（私有）。
 - 构建方式：ACR 仓库绑定 GitHub `bear-god/home_storage`，构建规则为 `Branch main`、构建上下文根目录、`Dockerfile`、镜像版本 `latest`，开启海外机器构建。
 - 镜像地址：`<ACR实例域名>/<命名空间>/home-storage:latest`，ECS 通过 `docker login --username=<ACR登录名> <ACR实例域名>` 拉取。
+- 2026-12-30 升级至 v0.1.1（tag `v0.1.1`，commit `8f0db5a`）；前端同步发布 v0.1.1 构建产物。
 - GitHub Actions CI 只执行 fmt/clippy/test/冒烟、前端 typecheck/test/build 与镜像构建验证，不推送 ACR。
 - ACR 个人版构建规则只支持固定镜像 tag；当前发布使用 `:latest`。升级前必须把当前镜像固定为 `rollback-*` 版本 tag 并推回 ACR，回滚步骤见 [operations.md](./operations.md#升级与回滚)。
 
@@ -78,7 +80,7 @@
 - 登录限流返回 429，响应形如 `{"error":{"code":"rate_limited","message":"too many attempts, retry in N seconds"}}`；规则与 `X-Forwarded-For` 注意事项见 [operations.md](./operations.md#客户端-ip-与限流)。
 - 媒体直传 CORS 在 `media-home-storage` 桶上配置：Origin `https://hs.beargod.cool`，Methods `GET/POST/PUT/DELETE/HEAD`，Headers `*`，Expose `ETag`，`Vary: Origin`，缓存时间 600 秒。
 - 浏览器上传：≤100 MiB 走 PostObject policy；>100 MiB 走 STS 临时凭证与 `ali-oss` 分片；续传状态保存在浏览器 IndexedDB；STS 凭证过期前由前端调用 `/api/uploads/{id}/credentials` 续签。
-- 备份命令：`docker compose run --rm app backup`，执行 `VACUUM INTO`、上传 OSS `backups/db/`、清理本地快照。2026-12-16 实测已上传 `backups/db/db-20261216.sqlite`。
+- 备份命令：`docker compose run --rm -T app backup`，执行 `VACUUM INTO`、上传 OSS `backups/db/`、清理本地快照。2026-12-16 实测已上传 `backups/db/db-20261216.sqlite`。
 
 ## 待核对项
 

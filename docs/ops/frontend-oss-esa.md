@@ -1,6 +1,6 @@
 # 前端部署：OSS 静态站点与 ESA
 
-前端是独立的静态产物（Vite 构建的 `index.html` 与 `assets/`），不打进后端镜像，也不放到 ECS。线上做法：产物上传到独立的 OSS Web 桶，经已有的 ESA 站点 `beargod.cool` 加速并终结 HTTPS。生产域名与桶的事实见 [production.md](./production.md#域名与证书)。
+前端是独立的静态产物（Vite 构建的 `index.html` 与 `assets/`），不打进后端镜像，也不放到 ECS。线上做法：产物上传到独立的 OSS Web 桶，经已有的 ESA 站点 `beargod.cool` 加速并终结 HTTPS。本页是前端发布与维护入口；后端维护见 [operations.md](./operations.md)。生产域名与桶的事实见 [production.md](./production.md#域名与证书)。
 
 前端产物必须放在独立的 Web 桶 `<WEB_BUCKET>`；媒体桶 `media-home-storage` 是私有桶且走 Type A 鉴权，禁止与前端产物混用。
 
@@ -11,6 +11,8 @@
 ```bash
 cd web
 npm ci
+npm run typecheck
+npm test
 VITE_API_BASE=https://hs-api.beargod.cool npm run build
 ```
 
@@ -31,13 +33,15 @@ VITE_API_BASE=https://hs-api.beargod.cool npm run build
 - 静态页面：默认首页 `index.html`，默认 404 页 `index.html`。
 - 不存放私有数据或密钥。
 
-把 `web/dist/` 的内容上传到桶根目录（`index.html` 与 `assets/`）。安装 ossutil 后执行：
+把 `web/dist/` 的内容上传到桶根目录（`index.html` 与 `assets/`）。安装 ossutil 后先传 `assets/`，最后覆盖 `index.html`：
 
 ```bash
-ossutil cp -r web/dist/ oss://<WEB_BUCKET>/ --update
+cd web
+ossutil cp -r dist/assets/ oss://<WEB_BUCKET>/assets/ --update
+ossutil cp -f dist/index.html oss://<WEB_BUCKET>/index.html
 ```
 
-使用 OSS 控制台上传时，保证 `index.html` 在根目录、`assets/` 是同级目录。发布多个文件时先传 `assets/`、最后传 `index.html`，避免浏览器拿到引用不存在哈希资源的入口文件。
+使用 OSS 控制台上传时，先在桶根目录进入 `assets/` 上传 `dist/assets/` 下全部文件，再上传 `dist/index.html` 覆盖桶根目录的 `index.html`。桶内对象必须为根目录的 `index.html` 与同级的 `assets/`；禁止出现 `dist/` 前缀或 `assets/assets/` 嵌套。发布多个文件时先传 `assets/`、最后传 `index.html`，避免浏览器拿到引用不存在哈希资源的入口文件。
 
 ## 复用 ESA 站点
 
@@ -128,16 +132,20 @@ curl -sS -i -X OPTIONS https://hs-api.beargod.cool/api/auth/login \
 ### 发布前端
 
 ```bash
+git fetch --tags
+git checkout <发布标签或提交>
 cd web
-git checkout main && git pull
 npm ci
+npm run typecheck
+npm test
 VITE_API_BASE=https://hs-api.beargod.cool npm run build
-ossutil cp -r web/dist/ oss://<WEB_BUCKET>/ --update
+ossutil cp -r dist/assets/ oss://<WEB_BUCKET>/assets/ --update
+ossutil cp -f dist/index.html oss://<WEB_BUCKET>/index.html
 ```
 
 - 每次先上传带新哈希的 `assets/`，最后覆盖 `index.html`。
-- 入口 HTML 规则为不缓存，无需手动刷新；控制台规则未配好导致入口被缓存时，在 ESA 控制台刷新缓存。
-- 资源文件名带哈希，新旧版本共存，旧页面不会加载到缺失的新资源。
+- 入口 HTML 规则为不缓存，通常无需手动刷新；规则未生效或历史缓存导致仍返回旧入口时，在 ESA 控制台站点 `beargod.cool` 的缓存刷新中刷新 `hs.beargod.cool` 的 `/` 与 `/index.html`。
+- 资源文件名带哈希，新旧版本共存，旧页面不会加载到缺失的新资源。新版本验证通过后，旧哈希 `assets/` 文件可选清理；保留当前 `index.html` 引用的文件。
 
 ### 回滚前端
 
