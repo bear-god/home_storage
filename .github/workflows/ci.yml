@@ -24,6 +24,7 @@ jobs:
           HS_OSS_ACCESS_KEY_ID: LTAITESTSENTINEL
           HS_OSS_ACCESS_KEY_SECRET: test-secret
           HS_CDN_AUTH_KEY: test-cdn-key
+          HS_ROOT_PASSWORD: test-root-pass
         run: |
           # 单测只能证明 handler 逻辑对，证明不了二进制能起。
           CONFIG="$RUNNER_TEMP/home-storage.toml"
