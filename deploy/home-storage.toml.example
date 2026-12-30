@@ -1,30 +1,36 @@
-# home_storage 服务端配置模板（部署到 /opt/home-storage/deploy/home-storage.toml）。
-# 非敏感配置放这里；敏感信息只通过 deploy/home-storage.env 提供：
-#   HS_OSS_ACCESS_KEY_ID、HS_OSS_ACCESS_KEY_SECRET、HS_CDN_AUTH_KEY
+# home_storage 服务端配置文件。
 #
-# 也可以切到仓库目录用 `home_storage config init --config <路径>` 生成默认配置，
-# 或随时用 `home_storage --config <路径> config check` 校验（类似 nginx -t）。
+# 敏感信息只通过环境变量提供，不写进本文件：
+#   HS_OSS_ACCESS_KEY_ID
+#   HS_OSS_ACCESS_KEY_SECRET
+#   HS_CDN_AUTH_KEY
+#
+# 校验本文件与必需的环境变量：
+#   home_storage --config /etc/home-storage/config.toml config check
+# 重新生成默认配置（覆盖已有文件）：
+#   home_storage --config /etc/home-storage/config.toml config init --force
+# 同时生成环境变量模板：
+#   home_storage --config /etc/home-storage/config.toml config init --env /etc/home-storage/home-storage.env
 
 [server]
 bind = "0.0.0.0:8080"
-# 容器内路径，对应 docker-compose 挂载的 /var/lib/home-storage
-data_dir = "/var/lib/home-storage"
+data_dir = "data"
 log_level = "info"
 
 [oss]
-bucket = "media-home-storage"
-endpoint = "https://media-home-storage.oss-cn-chengdu.aliyuncs.com"
-api_endpoint = "https://oss-cn-chengdu.aliyuncs.com"
-region = "cn-chengdu"
+bucket = ""
+endpoint = ""
+api_endpoint = ""
+region = ""
 
 [media]
-host = "media-home-storage.beargod.cool"
+host = ""
 
 [http]
-web_origin = "https://hs.beargod.cool"
+web_origin = ""
 
 # STS 可选：需要 >100 MiB 分片上传时取消下面整段注释并填入角色 ARN。
 # [sts]
-# role_arn = "acs:ram::<账号ID>:role/home-storage-uploader"
-# endpoint = "https://sts.aliyuncs.com"
-# session_name = "home-storage"
+# role_arn = ""
+# endpoint = ""
+# session_name = ""
