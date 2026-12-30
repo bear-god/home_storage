@@ -59,8 +59,8 @@ scope 使用小写英文，多词用短横线连接，禁止中文、驼峰与�
 | `backend` | 后端 Rust 服务 |
 | `web` | Web 前端 |
 | `deploy` | 部署产物与运维脚本（`Dockerfile`、`docker-compose.yml`、`deploy/`、`scripts/`） |
-| `ops` | 部署与运维文档（`docs/ops/`） |
-| `doc` | 全局文档、仓库根级指引与术语表（`docs/` 根级规范、`README.md`、`GLOSSARY.md`） |
+| `ops` | 部署与构建文档（`docs/ops/`） |
+| `doc` | 全局文档、规范与仓库根级文档（`docs/conventions/`、`docs/README.md`、`README.md`、`GLOSSARY.md`） |
 | `agents` | AI 协作约定（`AGENTS.md`） |
 | `repo` | 仓库配置与工具（`.gitignore`、`tools/`） |
 | `ci` | 持续集成流水线（`.github/workflows/`） |
@@ -88,7 +88,7 @@ body 承载 subject 无法表达的信息：
 | 动机 | 修复的缺陷、解决的问题 |
 | 方案 | 核心思路、涉及的关键机制 |
 | 影响范围 | 触及的文档板块、术语与引用关系 |
-| 验证方式 | 执行过的检查与结果，如相对链接检查通过、对照 `docs/doc-writing.md` 通读 |
+| 验证方式 | 执行过的检查与结果，如相对链接检查通过、对照 `docs/conventions/doc-writing.md` 通读 |
 
 - body 每行不超过 72 个字符，段落之间以空行分隔。
 - subject 已能定位改动时省略 body。
