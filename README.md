@@ -38,19 +38,26 @@ export HS_OSS_ACCESS_KEY_ID=LTAIEXAMPLE
 export HS_OSS_ACCESS_KEY_SECRET=example
 export HS_CDN_AUTH_KEY=example
 
+# 首次启动前设置 root 初始密码；root 创建后该变量会被忽略，可从环境删除
+export HS_ROOT_PASSWORD=change-me
+
 # 3. 校验配置文件（类似 nginx -t）
 cargo run -- --config ./home-storage.toml config check
 
-# 4. 启动后端
+# 4. 启动后端（数据库没有 root 时按 HS_ROOT_PASSWORD 创建）
 cargo run -- --config ./home-storage.toml
 
-# 5. 创建第一个管理员（密码从 stdin 读取）
-cargo run -- --config ./home-storage.toml admin create --username me --password-stdin
-
-# 6. 启动前端（另开终端）
+# 5. 启动前端（另开终端）
 cd web
 npm ci
 npm run dev
+```
+
+首次启动时若未设置 `HS_ROOT_PASSWORD` 且标准输入是终端，会提示隐藏输入两次 root 密码；两者都不可用时启动失败并提示设置 `HS_ROOT_PASSWORD`。数据库中已有 `root` 后，启动时忽略该变量且不再提示输入。忘记 `root` 密码时，可在服务器上重置：
+
+```bash
+# 交互输入两次新密码；或加 --password-stdin 从标准输入读取一行
+cargo run -- --config ./home-storage.toml root passwd --password-stdin
 ```
 
 本地启动不需要真实凭据：配置文件使用默认值，环境变量填哨兵值即可；真实上传会在 OSS 侧失败，打通上传需要配置真实桶。临时参数用命令行覆盖，例如 `--bind 127.0.0.1:9090`、`--data-dir ./data`、`--log-level debug`。
