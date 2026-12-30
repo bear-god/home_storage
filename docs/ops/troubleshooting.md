@@ -95,7 +95,7 @@
   ```
 
   期望状态码 200，返回 `Access-Control-Allow-Origin: https://hs.beargod.cool` 与 `Access-Control-Allow-Credentials: true`。
-- 前端域名变更：修改 `deploy/home-storage.toml` 的 `[http].web_origin`，先执行 `docker compose run --rm app config check`，再执行 `docker compose up -d app` 重建容器；同时把新 Origin 加入媒体桶 CORS；前端使用对应的 `VITE_API_BASE` 重新构建。
+- 前端域名变更：修改 `deploy/home-storage.toml` 的 `[http].web_origin`，先执行 `docker compose run --rm -T app config check`，再执行 `docker compose up -d app` 重建容器；同时把新 Origin 加入媒体桶 CORS；前端使用对应的 `VITE_API_BASE` 重新构建。
 - 前端域名从 `*.beargod.cool` 改到不同注册域时，Cookie 的 `SameSite=Lax` 失效，必须重新评估会话方案。
 - 前端请求必须带 `credentials: 'include'`（代码已处理）；`VITE_API_BASE` 是构建时注入变量，修改后重新构建并上传。
 
@@ -117,7 +117,7 @@
 
 ### `config check` 或启动时报配置错误
 
-- 先执行校验：`cd /opt/home-storage && docker compose run --rm app config check`（或 `home_storage --config <路径> config check`），一次性列出配置文件与环境变量的全部问题。
+- 先执行校验：`cd /opt/home-storage && docker compose run --rm -T app config check`（或 `home_storage --config <路径> config check`），一次性列出配置文件与环境变量的全部问题。
 - `failed to read config file`：确认 `/opt/home-storage/deploy/home-storage.toml` 已从模板复制；compose 把它挂载到容器内 `/etc/home-storage/config.toml`；手动指定路径时检查 `--config`。
 - `failed to parse config file`：TOML 语法错误或写入未知字段（拼错键也会报错）；按 [deploy.md](./deploy.md#配置文件) 的字段表核对。
 - `missing required environment variables`：`deploy/home-storage.env` 缺少 `HS_OSS_ACCESS_KEY_ID`、`HS_OSS_ACCESS_KEY_SECRET` 或 `HS_CDN_AUTH_KEY`（空值视为缺失）。
@@ -154,9 +154,9 @@
 
 ### `backup` 失败
 
-- 检查 `docker compose logs` 或 `docker compose run --rm app backup` 的输出。
+- 检查 `docker compose logs` 或 `docker compose run --rm -T app backup` 的输出。
 - 常见原因：`deploy/home-storage.toml` 缺少 OSS 桶配置或路径错误；`deploy/home-storage.env` 缺少 OSS 凭证；RAM 用户缺少 `backups/db/` 的 `PutObject`；数据目录权限或空间不足（需可写 `/var/lib/home-storage`，宿主属主 `10001:10001`）。
-- 先执行 `docker compose run --rm app config check` 排除配置与密钥问题。
+- 先执行 `docker compose run --rm -T app config check` 排除配置与密钥问题。
 - 成功后确认 OSS 的 `backups/db/db-YYYYMMDD.sqlite` 存在且大小非零；文件名按 UTC 日期。
 
 ### 恢复后启动失败或数据异常
@@ -192,3 +192,4 @@ ACR `latest` 镜像早于以下提交时，重新构建并拉取即可：
 | 真桶 403 或分片拉取 host 错误 | `7ced374` | OSS 改为虚拟主机风格；ali-oss region 加 `oss-` 前缀 |
 | 浏览器 CORS 调用 API 失败 | `b2e2d97` | 后端新增 CORS 白名单 |
 | ACR 构建拉取 dockerfile 前端超时 | `5905aca` | 移除 Dockerfile `# syntax` 指令 |
+| 执行 `config check` 直接启动服务 | `94aa490` | 旧镜像没有 clap 子命令且配置来自环境变量；升级后使用 TOML 配置 |

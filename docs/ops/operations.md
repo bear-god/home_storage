@@ -1,10 +1,33 @@
-# 日常运维
+# 后端日常运维
+
+本页是后端维护入口：配置维护、备份恢复、升级回滚、管理员密码重置、证书、限流、定时任务、密钥轮换、日志磁盘与巡检。前端静态站点维护见 [frontend-oss-esa.md](./frontend-oss-esa.md)，生产事实见 [production.md](./production.md)。
+
+## 配置维护
+
+运行时文件位于 `/opt/home-storage`：
+
+| 文件 | 用途 | 权限 |
+|---|---|---|
+| `.env` | Compose 变量：`HS_IMAGE`、`HS_HOST_DATA_DIR` | `600` |
+| `docker-compose.yml` | 后端容器定义；只包含 `app` 服务 | `644` |
+| `deploy/home-storage.toml` | 非敏感配置；只读挂载到容器内 `/etc/home-storage/config.toml` | `644` |
+| `deploy/home-storage.env` | 3 个敏感环境变量：`HS_OSS_ACCESS_KEY_ID`、`HS_OSS_ACCESS_KEY_SECRET`、`HS_CDN_AUTH_KEY` | `600` |
+
+修改配置后先校验再重建容器：
+
+```bash
+cd /opt/home-storage
+docker compose run --rm -T app config check
+docker compose up -d app
+```
+
+`deploy/home-storage.toml` 禁止写入密钥；`deploy/home-storage.env` 禁止提交仓库或粘贴到 issue、聊天记录。字段全集见 [deploy.md](./deploy.md#配置文件与环境变量)。
 
 ## 备份与保留
 
 ```bash
 cd /opt/home-storage
-docker compose run --rm app backup
+docker compose run --rm -T app backup
 # 输出：Backup uploaded: backups/db/db-20261216.sqlite
 ```
 
@@ -87,6 +110,35 @@ docker compose run --rm app backup
 - 启动时 sqlx 自动执行缺失的迁移（向前）；旧快照恢复到新版本会自动补齐迁移，禁止用旧二进制打开更新版本的数据库。
 - 恢复完成后记录日期与快照名，作为季度演练记录。
 
+## 管理员密码重置
+
+当前版本不提供修改密码子命令。数据库为空或允许清空数据时，按以下步骤重建管理员：
+
+1. 停止 `app`：
+
+   ```bash
+   cd /opt/home-storage
+   docker compose stop app
+   ```
+
+2. 删除宿主 `/data/home-storage` 下的 `home_storage.db`、`home_storage.db-wal`、`home_storage.db-shm`。该操作删除全部成员与媒体元数据；需要保留数据时禁止执行本流程。
+
+3. 创建管理员并按提示输入密码：
+
+   ```bash
+   cd /opt/home-storage
+   docker compose run --rm -i app admin create --username <用户名> --password-stdin
+   ```
+
+4. 启动并验证：
+
+   ```bash
+   cd /opt/home-storage
+   docker compose start app
+   docker compose ps
+   curl -sS http://127.0.0.1:8080/api/healthz
+   ```
+
 ## 升级与回滚
 
 ### 升级后端
@@ -96,7 +148,7 @@ docker compose run --rm app backup
 
    ```bash
    cd /opt/home-storage
-   docker compose run --rm app backup
+   docker compose run --rm -T app backup
    ```
 
 3. 为当前镜像创建回滚 tag（当前发布使用 `:latest`，不留 tag 就无法简单回滚）：
@@ -179,7 +231,12 @@ docker compose run --rm app backup
 
 前端 `hs.beargod.cool` 与媒体域 `media-home-storage.beargod.cool` 复用 ESA 的 `*.beargod.cool` 免费边缘证书，正常情况下无需操作。收到 ESA 自动续签失败通知时，在 ESA 站点证书管理上传自定义证书，或为 `*.beargod.cool` 重新申请并上传。通配符不覆盖 `beargod.cool` 根域名与二级子域名。
 
-API 域名 `hs-api.beargod.cool` 的 TLS 证书与反向代理由宿主机管理，不在本仓库运维范围。
+API 域名 `hs-api.beargod.cool` 的 TLS 证书与私钥位于 `/opt/home-storage/certs/api/`（`fullchain.pem`、`privkey.pem`），由宿主机 nginx 引用；证书续期由宿主机侧负责。替换证书后执行校验与重载：
+
+```bash
+sudo nginx -t
+sudo systemctl reload nginx
+```
 
 ## 客户端 IP 与限流
 
@@ -204,7 +261,7 @@ API 域名 `hs-api.beargod.cool` 的 TLS 证书与反向代理由宿主机管理
 
 ```cron
 # 每天 03:00（ECS 本地时区）备份数据库到 OSS；UTC 日期决定备份文件名
-0 3 * * * cd /opt/home-storage && docker compose run --rm app backup >> $HOME/home-storage-backup.log 2>&1
+0 3 * * * cd /opt/home-storage && docker compose run --rm -T app backup >> $HOME/home-storage-backup.log 2>&1
 ```
 
 - 运行 cron 的用户必须位于 `docker` 组，并能读取 `/opt/home-storage`。
@@ -216,7 +273,7 @@ API 域名 `hs-api.beargod.cool` 的 TLS 证书与反向代理由宿主机管理
 
 原则：先创建新凭据并验证，再停用旧凭据；任何密钥禁止写入配置文件、仓库、issue 与聊天记录；`deploy/home-storage.env` 权限保持 `600`。
 
-- OSS AccessKey：RAM 控制台为 `home-storage-app` 创建新 AccessKey → 更新 `/opt/home-storage/deploy/home-storage.env` 的 `HS_OSS_ACCESS_KEY_ID` 与 `HS_OSS_ACCESS_KEY_SECRET` → `cd /opt/home-storage && docker compose up -d app`（环境变量变更需要重建容器）→ `docker compose run --rm app config check` → 验证上传、备份与媒体读取 → 在 RAM 控制台停用旧 AccessKey。
+- OSS AccessKey：RAM 控制台为 `home-storage-app` 创建新 AccessKey → 更新 `/opt/home-storage/deploy/home-storage.env` 的 `HS_OSS_ACCESS_KEY_ID` 与 `HS_OSS_ACCESS_KEY_SECRET` → `cd /opt/home-storage && docker compose up -d app`（环境变量变更需要重建容器）→ `docker compose run --rm -T app config check` → 验证上传、备份与媒体读取 → 在 RAM 控制台停用旧 AccessKey。
 - `HS_CDN_AUTH_KEY`（媒体 Type A 密钥）：必须与 ESA 边缘函数 `media-auth-a` 中的 `PRIVATE_KEY` 一致。轮换会立即让未过期的旧签名 URL 失效（最长 12 小时），选家人不浏览的时段操作：
   1. 在 ESA 控制台修改 `media-auth-a` 的 `PRIVATE_KEY` 并发布。
   2. 更新 `deploy/home-storage.env` 的 `HS_CDN_AUTH_KEY`，执行 `docker compose up -d app`。
@@ -251,6 +308,7 @@ du -sh /data/home-storage
 - [ ] `https://hs.beargod.cool` 可打开，静态资源缓存 `HIT`、入口 `BYPASS`、压缩生效。
 - [ ] 最近的 `backups/db/db-YYYYMMDD.sqlite` 已在 OSS 出现且大小非零。
 - [ ] ESA 证书在有效期内，自动续期正常。
+- [ ] 宿主机 nginx 配置校验通过（`sudo nginx -t`），API 证书在有效期内。
 - [ ] `df -h` 与 `docker system df` 无异常增长。
 - [ ] 每季度按[恢复](#恢复)执行一次恢复演练；按需执行 `verify_media_domain.py check`。
 - [ ] 升级前已执行备份并保留旧镜像 rollback tag。

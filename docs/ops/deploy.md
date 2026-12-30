@@ -186,7 +186,7 @@ sudo mkdir -p /opt/home-storage
 sudo chown -R beargod:beargod /opt/home-storage
 ```
 
-把仓库部署文件放到 `/opt/home-storage`（`git clone https://github.com/bear-god/home_storage.git /opt/home-storage`，或只复制 `docker-compose.yml`、`deploy/`、`scripts/`）。反向代理配置、TLS 证书与私钥由宿主机侧管理，禁止放进仓库目录。
+把仓库部署文件放到 `/opt/home-storage`（`git clone https://github.com/bear-god/home_storage.git /opt/home-storage`，或只复制 `docker-compose.yml`、`deploy/`、`scripts/`）。仓库文件与运行时配置分离：`deploy/home-storage.toml`、`deploy/home-storage.env`、`.env` 与 `certs/` 只存在于服务器本地，禁止写入仓库。反向代理配置、TLS 证书与私钥由宿主机侧管理，禁止放进仓库目录。
 
 ## 配置文件与环境变量
 
@@ -236,7 +236,7 @@ $EDITOR deploy/home-storage.toml
 
 ```bash
 # 在 ECS 上（compose 注入 env_file 并挂载配置）
-docker compose run --rm app config check
+docker compose run --rm -T app config check
 
 # 或直接指定配置文件
 home_storage --config /opt/home-storage/deploy/home-storage.toml config check
@@ -308,7 +308,7 @@ curl -sS https://hs-api.beargod.cool/api/healthz
 cd /opt/home-storage
 docker login --username=<ACR登录名> <ACR实例域名>
 docker compose pull
-docker compose run --rm app config check
+docker compose run --rm -T app config check
 docker compose up -d
 docker compose ps
 docker compose logs --tail=50 app
@@ -318,7 +318,7 @@ curl -sS https://hs-api.beargod.cool/api/healthz
 
 期望结果：
 
-- `docker compose run --rm app config check` 输出 `Config check passed: ...`。
+- `docker compose run --rm -T app config check` 输出 `Config check passed: ...`。
 - `docker compose ps` 只有 `app` 容器，状态为 `healthy` 或 `health: starting`。
 - 两个 healthz 均返回 `{"ok":true}`（公网地址需要先完成[宿主机反向代理与 HTTPS](#宿主机反向代理与-https)）。
 
@@ -359,7 +359,7 @@ HS_TEST_OSS=1 HS_TEST_CONFIG=/opt/home-storage/deploy/home-storage.toml cargo te
 
 # 备份
 cd /opt/home-storage
-docker compose run --rm app backup
+docker compose run --rm -T app backup
 ```
 
 浏览器验收：
